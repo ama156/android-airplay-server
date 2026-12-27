@@ -382,10 +382,9 @@ class VideoRenderer(ctx: Context) {
         _ptsBaseUs = Long.MIN_VALUE
         _wallBaseNs = 0L
         codec?.let {
-            try {
-                it.stop()
-                it.release()
-            } catch (_: Exception) {}
+            // a failed codec refuses to stop, but still has to give its hardware back
+            runCatching { it.stop() }
+            runCatching { it.release() }
         }
         codec = null
         held.clear()
