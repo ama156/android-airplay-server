@@ -21,6 +21,11 @@ object NativeBridge {
     external fun nativeStop(handle: Long)
     external fun nativeDestroy(handle: Long)
 
+    // ms since the sender was last heard from, or one of SessionMonitor.UNKNOWN, SERVER_DEAD
+    external fun nativeSilenceMs(handle: Long): Long
+    external fun nativeDropConnections(handle: Long)
+    external fun nativeInstallCrashHandler(path: String)
+
     external fun nativeSetDisplaySize(handle: Long, w: Int, h: Int, fps: Int)
     external fun nativeSetPlist(handle: Long, key: String, value: Int)
     external fun nativeSetH265Enabled(handle: Long, enabled: Boolean)

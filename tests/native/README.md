@@ -48,3 +48,6 @@ timeline tests still run.
 Encryption and sender clock negotiation use test doubles. These tests do not
 exercise real AAC/ALAC decoding, Android audio output, or end-to-end AirPlay
 playback; those require device testing.
+
+`robustness_test.c` runs the server and the mirror stream against senders that vanish, send
+impossible sizes or connect when no file descriptors are left. The unpatched code fails it.

@@ -5,6 +5,7 @@
 #include <jni.h>
 #include <string.h>
 #include <stdlib.h>
+#include <fcntl.h>
 #include <memory>
 #include <android/log.h>
 
@@ -19,6 +20,7 @@ extern "C" {
 
 #include "audio_engine.h"
 #include "log_sink.h"
+#include "crash_handler.h"
 
 #define TAG "AirPlayNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -39,6 +41,17 @@ static void _log_callback(void *cls, int level, const char *msg) {
     if (level <= LOGGER_ERR) prio = ANDROID_LOG_ERROR;
     else if (level == LOGGER_WARNING) prio = ANDROID_LOG_WARN;
     else if (level <= LOGGER_INFO) prio = ANDROID_LOG_INFO;
+    /* reaches the app log too: these lines say why a session ended */
+    server_ctx_t *ctx = (server_ctx_t *)cls;
+    if (ctx && ctx->log && level <= LOGGER_WARNING && !strstr(msg, "playlist")) {
+        /* later lines, and playlist names, are data from the sender and can tell what is watched */
+        char line[200];
+        snprintf(line, sizeof(line), "%.*s", (int)strcspn(msg, "\n"), msg);
+        msg = line;
+        if (level <= LOGGER_ERR) ctx->log->error("%s", msg);
+        else ctx->log->warn("%s", msg);
+        return;
+    }
     __android_log_print(prio, TAG, "%s", msg);
 }
 
@@ -68,8 +81,10 @@ Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeInit(
     }
     ctx->cb_ctx.raop = ctx->raop;
 
-    raop_set_log_level(ctx->raop, LOGGER_ERR);
-    raop_set_log_callback(ctx->raop, _log_callback, NULL);
+    ctx->log = std::make_shared<LogSink>();
+    ctx->log->bind(env, callback);
+    raop_set_log_level(ctx->raop, LOGGER_WARNING);
+    raop_set_log_callback(ctx->raop, _log_callback, ctx);
 
     const char *keyfile_c = env->GetStringUTFChars(keyFile, NULL);
     const char *name_c = env->GetStringUTFChars(name, NULL);
@@ -107,9 +122,6 @@ Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeInit(
 
     env->ReleaseStringUTFChars(keyFile, keyfile_c);
     env->ReleaseStringUTFChars(name, name_c);
-
-    ctx->log = std::make_shared<LogSink>();
-    ctx->log->bind(env, callback);
 
     ctx->cb_ctx.audio_engine = audio_engine_create(ctx->log, 44100, 2);
 
@@ -417,4 +429,30 @@ Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeServerAudioDebug(
     jlong cap = env->GetDirectBufferCapacity(buf);
     if (!addr || cap <= 0) return JNI_FALSE;
     return audio_engine_get_debug(ctx->cb_ctx.audio_engine, addr, (size_t)cap) ? JNI_TRUE : JNI_FALSE;
+}
+
+/* ms since the sender was last heard from, -1 if unknown, -2 if the server thread has died */
+extern "C"
+JNIEXPORT jlong JNICALL
+Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeSilenceMs(JNIEnv *env, jobject thiz, jlong handle) {
+    server_ctx_t *ctx = (server_ctx_t *)(intptr_t)handle;
+    if (!ctx || !ctx->raop) return -1;
+    if (!raop_httpd_alive(ctx->raop)) return -2;
+    return (jlong)android_callbacks_silence_ms(&ctx->cb_ctx);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeDropConnections(JNIEnv *env, jobject thiz, jlong handle) {
+    server_ctx_t *ctx = (server_ctx_t *)(intptr_t)handle;
+    if (ctx && ctx->raop) raop_remove_known_connections(ctx->raop);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeInstallCrashHandler(JNIEnv *env, jobject thiz, jstring path) {
+    const char *c = env->GetStringUTFChars(path, NULL);
+    if (!c) return;
+    crash_handler_install(open(c, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600));
+    env->ReleaseStringUTFChars(path, c);
 }

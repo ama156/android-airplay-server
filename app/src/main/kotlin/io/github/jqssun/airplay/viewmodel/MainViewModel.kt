@@ -12,6 +12,7 @@ import androidx.media3.common.Player
 import io.github.jqssun.airplay.Pref
 import io.github.jqssun.airplay.Prefs
 import io.github.jqssun.airplay.audio.TrackInfo
+import io.github.jqssun.airplay.diag.DiagLog
 import io.github.jqssun.airplay.get
 import io.github.jqssun.airplay.observe
 import io.github.jqssun.airplay.service.AirPlayService
@@ -205,8 +206,13 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         override fun initialValue() = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     }
 
+    private val _logWriter = Executors.newSingleThreadScheduledExecutor()
+    private var _logWritePending = false
+
     init {
         loadPersistedLogs()
+        if (!_failureShown) DiagLog.previousFailure?.let { addLog("Previous run: $it") }
+        _failureShown = true
     }
 
     fun addLog(msg: String) {
@@ -225,6 +231,7 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         synchronized(_logLock) {
             _logList.clear()
             runCatching { logFile.delete() }
+            DiagLog.clear()
         }
         _logs.value = emptyList()
     }
@@ -232,7 +239,9 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     fun exportLogs() {
         val ctx = getApplication<Application>()
         val file = File(ctx.cacheDir, "airplay_logs.txt")
-        file.writeText(_logList.joinToString("\n"))
+        val lines = synchronized(_logLock) { _logList.toList() }
+        runCatching { DiagLog.export(file, lines) }
+            .onFailure { file.writeText(lines.joinToString("\n")) }
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -258,8 +267,6 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
 
     // the whole file is rewritten, and lines come from the threads that receive the stream:
     // write in the background, once per burst
-    private val _logWriter = Executors.newSingleThreadScheduledExecutor()
-    private var _logWritePending = false
 
     private fun persistLogsLocked() {
         if (_logWritePending) return
@@ -459,6 +466,8 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     }
 
     private companion object {
+        // the view model can be created more than once per run
+        var _failureShown = false
         const val LOG_WRITE_DELAY_MS = 500L
         // post-commit: show the target until within epsilon, give up after the timeout
         const val SCRUB_SETTLE_POLL_MS = 100L

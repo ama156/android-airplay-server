@@ -12,6 +12,10 @@ interface RaopCallbackHandler {
     fun onConnectionInit()
     fun onConnectionDestroy()
     fun onConnectionReset(reason: Int)
+    // frames that could not be decrypted so far
+    fun onVideoDamaged(count: Int)
+    // thrown by one of these methods; native code has already carried on
+    fun onCallbackError(error: Throwable)
     fun onDisplayPin(pin: String)
     fun onMetadata(data: ByteArray)
     fun onCoverArt(data: ByteArray)

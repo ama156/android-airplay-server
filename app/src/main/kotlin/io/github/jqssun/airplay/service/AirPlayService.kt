@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -36,6 +37,7 @@ import io.github.jqssun.airplay.MainActivity
 import io.github.jqssun.airplay.Prefs
 import io.github.jqssun.airplay.R
 import io.github.jqssun.airplay.changes
+import io.github.jqssun.airplay.diag.DiagLog
 import io.github.jqssun.airplay.get
 import io.github.jqssun.airplay.hasLocalNetwork
 import io.github.jqssun.airplay.observe
@@ -84,6 +86,47 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     private var usbAdvertiser: UsbMdnsAdvertiser? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val wifiLock by lazy { WifiStreamLock(this) }
+    private var _advertised: List<MdnsService> = emptyList()
+    private val monitor by lazy {
+        SessionMonitor(this, object : SessionMonitor.Host {
+            override val connections get() = _connectionCount.value
+            override fun silenceMs(): Long {
+                val ms = _withHandle(SessionMonitor.UNKNOWN, NativeBridge::nativeSilenceMs)
+                // senders need not report in during AirPlay Video, where the player fetches the stream
+                return if (ms >= 0 && _videoPlaybackActive.value) SessionMonitor.UNKNOWN else ms
+            }
+            override fun videoStats() = videoRenderer.summary()
+            override fun dropSender(reason: String) {
+                log("Disconnecting: $reason")
+                _withHandle(Unit, NativeBridge::nativeDropConnections)
+            }
+            override fun serverDied() {
+                // may have been asked more than once before this ran
+                if (silenceMs() == SessionMonitor.SERVER_DEAD) _restartServer()
+            }
+            override fun networkBack() = _advertiseAgain()
+        })
+    }
+
+    // the monitor has its own thread: the server must not be destroyed under it
+    private val _handleLock = Any()
+    private fun <T> _withHandle(default: T, block: (Long) -> T): T =
+        synchronized(_handleLock) { if (_serverState.value == ServerState.RUNNING && nativeHandle != 0L) block(nativeHandle) else default }
+
+    // some devices forget the registration when Wi-Fi drops, and are then missing from the sender's list
+    private fun _advertiseAgain() {
+        if (_serverState.value != ServerState.RUNNING || _advertised.isEmpty()) return
+        nsdManager?.release()
+        val fresh = NsdServiceManager(this)
+        nsdManager = fresh
+        // a name that is not yet free would come back as "name (2)"
+        _mainHandler.postDelayed({
+            if (nsdManager !== fresh || _serverState.value != ServerState.RUNNING) return@postDelayed
+            fresh.acquireMulticastLock()
+            fresh.register(_advertised)
+            log("Wi-Fi is back, advertising again")
+        }, ADVERTISE_AGAIN_MS)
+    }
     private var foregroundStarted = false
     private var lastOrientation = Configuration.ORIENTATION_UNDEFINED
 
@@ -200,10 +243,12 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     private fun log(msg: String) {
         Log.i(TAG, msg)
+        DiagLog.log(msg)
         logCallback?.invoke(msg)
     }
 
     override fun onLog(msg: String) {
+        DiagLog.log(msg)
         logCallback?.invoke(msg)
     }
 
@@ -473,6 +518,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             }.apply { start() }
         } else {
             nsdManager?.register(services)
+            _advertised = services
         }
 
         _serverState.value = ServerState.RUNNING
@@ -480,7 +526,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             ContextCompat.startForegroundService(this, Intent(this, AirPlayService::class.java))
         }
         promoteToForeground()
+        DiagLog.serverRunning(true)
+        monitor.start()
         log("Server started on port $port")
+        DiagLog.log("Settings: ${w}x$h at $fps fps, ${videoRenderer.decoders()}, direct ${prefs[Prefs.DIRECT_VIDEO]}, " +
+            "low latency audio ${prefs[Prefs.LOW_LATENCY]}, new senders replace old ${prefs[Prefs.ALLOW_NEW_CONN]}")
     }
 
     private fun _orientationFollowsDevice(): Boolean =
@@ -536,6 +586,16 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) DiagLog.log("Android asks to free memory (level $level)")
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        DiagLog.log("App swiped away from recents")
+        super.onTaskRemoved(rootIntent)
+    }
+
     fun stopServer() {
         _shutdown()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -551,11 +611,14 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     private fun _shutdown() {
+        monitor.stop()
+        _advertised = emptyList()
+        DiagLog.serverRunning(false)
         audioRenderer.detachEngine()
-        if (nativeHandle != 0L) {
-            NativeBridge.nativeStop(nativeHandle)
-            NativeBridge.nativeDestroy(nativeHandle)
-            nativeHandle = 0L
+        val handle = synchronized(_handleLock) { nativeHandle.also { nativeHandle = 0L } }
+        if (handle != 0L) {
+            NativeBridge.nativeStop(handle)
+            NativeBridge.nativeDestroy(handle)
         }
         dacpController?.reset()
         usbAdvertiser?.stop()
@@ -644,6 +707,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onDestroy() {
+        DiagLog.log("Service destroyed")
         stopServer()
         dacpPlayer.release()
         mediaReceiver?.let {
@@ -854,7 +918,16 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onConnectionReset(reason: Int) {
-        log("Connection reset: $reason")
+        log("Video connection lost ($reason): network problem, or the sender stopped abruptly")
+        monitor.streamLost()
+    }
+
+    override fun onVideoDamaged(count: Int) {
+        if (count == 1 || count % 100 == 0) log("Video frame could not be decrypted ($count so far)")
+    }
+
+    override fun onCallbackError(error: Throwable) {
+        DiagLog.error("Error while handling the stream", error)
     }
 
     override fun onDisplayPin(pin: String) {
@@ -908,6 +981,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onMirrorRunning(running: Boolean) {
         if (running) videoRenderer.startSession() else {
+            log("Mirroring ended: ${videoRenderer.summary()}")
             videoRenderer.stopSession()
             _mirroringActive.value = false
         }
@@ -1219,6 +1293,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         const val VIDEO_SEEK_STEP_MS = 10_000L
         const val VIDEO_POLL_PENDING_TIMEOUT_MS = 3_000L
 
+        private const val ADVERTISE_AGAIN_MS = 2_000L
         private const val AUDIO_CONFIG_DEBOUNCE_MS = 500L
         private const val SERVER_RESTART_DEBOUNCE_MS = 500L
 

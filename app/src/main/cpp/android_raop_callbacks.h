@@ -3,6 +3,7 @@
 
 #include <jni.h>
 #include <pthread.h>
+#include <stdint.h>
 #include "raop.h"
 #include "audio_engine.h"
 
@@ -34,6 +35,8 @@ typedef struct {
     jmethodID on_video_rate;
     jmethodID on_video_stop;
     jmethodID on_video_session_poll;
+    jmethodID on_video_damaged;
+    jmethodID on_callback_error;
     int h265_enabled;
     int require_pin;
     char *registered_keys[16];
@@ -49,11 +52,17 @@ typedef struct {
     pthread_cond_t play_ready_cond;
     int play_ready;
     AudioEngine *audio_engine;
+    /* when the sender was last heard from; 0 until its first heartbeat */
+    int64_t last_heard_ms;   /* __atomic access: written by several threads */
+    int open_connections;    /* httpd thread only */
+    unsigned int undecryptable;
 } android_callback_ctx_t;
 
 void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject callback_obj);
 void android_callbacks_destroy(android_callback_ctx_t *ctx, JNIEnv *env);
 void android_callbacks_fill(raop_callbacks_t *cbs, android_callback_ctx_t *ctx);
+/* ms since the sender was last heard from, -1 if unknown */
+int64_t android_callbacks_silence_ms(android_callback_ctx_t *ctx);
 void android_callbacks_update_playback_info(android_callback_ctx_t *ctx, double position,
                                              double duration, float rate, int ready);
 

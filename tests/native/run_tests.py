@@ -65,6 +65,16 @@ def main():
             '-I', str(CPP), str(native / 'timeline_test.cpp'), '-pthread',
             '-o', str(tmp / 'timeline_test'))
         run(str(tmp / 'timeline_test'))
+        plist = CPP / 'third_party/libplist/include'
+        lib = tmp / 'lib'
+        # alignment: upstream reads unaligned integers, which every android cpu allows
+        run('clang', '-std=gnu17', '-w', *common, '-fno-sanitize=alignment', '-DPLIST_210',
+            *(['-DBASELINE'] if args.baseline else []),
+            '-I', str(lib), '-I', str(lib / 'llhttp'), '-I', str(plist), str(native / 'robustness_test.c'),
+            *(str(lib / f'{f}.c') for f in ('httpd', 'http_request', 'http_response', 'logger', 'netutils',
+                                            'utils', 'byteutils', 'llhttp/api', 'llhttp/http', 'llhttp/llhttp')),
+            '-pthread', '-lm', '-o', str(tmp / 'robustness_test'))
+        run(str(tmp / 'robustness_test'))
 
 
 if __name__ == '__main__':

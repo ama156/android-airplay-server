@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.util.Log
+import io.github.jqssun.airplay.diag.DiagLog
 
 data class MdnsService(val name: String, val type: String, val port: Int, val txt: Map<String, String>)
 
@@ -34,9 +35,11 @@ class NsdServiceManager(private val ctx: Context) {
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
                 Log.i(TAG, "${s.type} registered: ${info.serviceName}")
+                DiagLog.log("Visible to senders: ${s.type}")
             }
             override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) {
                 Log.e(TAG, "${s.type} registration failed: $code")
+                DiagLog.log("Not visible to senders: ${s.type} registration failed ($code)")
             }
             override fun onServiceUnregistered(info: NsdServiceInfo) {
                 Log.i(TAG, "${s.type} unregistered")

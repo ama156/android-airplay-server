@@ -1,0 +1,473 @@
+diff --git a/lib/httpd.c b/lib/httpd.c
+index 56a3742..3cac1a3 100644
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -22,6 +22,10 @@
+ #include <stdbool.h>
+ #include <errno.h>
+ 
++#ifndef _WIN32
++#include <netinet/tcp.h>
++#endif
++
+ #include "httpd.h"
+ #include "netutils.h"
+ #include "http_request.h"
+@@ -204,6 +208,37 @@ httpd_destroy(httpd_t *httpd)
+     }
+ }
+ 
++/* a sender that vanishes (wifi lost, battery empty) never closes its connection: probe it, or it stays
++ * connected forever, and blocks new ones when nohold is off */
++static void
++httpd_probe_peer(int fd)
++{
++#ifndef _WIN32
++    int on = 1, idle = 20, interval = 5, count = 4;
++    struct timeval send_timeout = { .tv_sec = 5, .tv_usec = 0 };
++    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
++#ifdef TCP_KEEPIDLE
++    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
++#endif
++#ifdef TCP_KEEPINTVL
++    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
++#endif
++#ifdef TCP_KEEPCNT
++    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
++#endif
++    /* all connections share one thread, which must not wait for a peer that stopped reading */
++    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
++    (void) idle; (void) interval; (void) count;
++#endif
++}
++
++static bool
++httpd_is_transient(int err)
++{
++    return err == EINTR || err == EAGAIN || err == EWOULDBLOCK || err == ECONNABORTED || err == EPROTO ||
++           err == ENETDOWN || err == ENETUNREACH || err == EHOSTUNREACH;
++}
++
+ static void
+ httpd_remove_connection(httpd_t *httpd, http_connection_t *connection, int sock_err)
+ {
+@@ -213,8 +248,11 @@ httpd_remove_connection(httpd_t *httpd, http_connection_t *connection, int sock_
+                    sock_err, socket_fd, SOCKET_ERROR_STRING(sock_err));
+     }
+     if (connection->pending_remove) {
+-        logger_log(httpd->logger, LOGGER_DEBUG, "connection removal was requested");
+         connection->pending_remove = 0;
++        logger_log(httpd->logger, LOGGER_WARNING, "%s connection closed by this device", typename[connection->type]);
++    } else if (connection->type == CONNECTION_TYPE_RAOP || connection->type == CONNECTION_TYPE_AIRPLAY) {
++        logger_log(httpd->logger, LOGGER_WARNING, "%s connection %s", typename[connection->type],
++                   sock_err ? "lost" : "closed by the sender");
+     }
+     if (connection->request) {
+         http_request_destroy(connection->request);
+@@ -297,9 +335,18 @@ httpd_accept_connection(httpd_t *httpd, int server_fd, int is_ipv6)
+         int sock_err = SOCKET_GET_ERROR();
+         logger_log(httpd->logger, LOGGER_ERR, "httpd: error in accept: %d %s",
+                    sock_err, SOCKET_ERROR_STRING(sock_err));
++        /* the caller stops the server on -1: only when it cannot recover */
++        if (httpd_is_transient(sock_err)) {
++            return 0;
++        }
++        if (sock_err == EMFILE || sock_err == ENFILE || sock_err == ENOBUFS || sock_err == ENOMEM) {
++            usleep(200000);  /* the connection stays pending, so select() would return at once */
++            return 0;
++        }
+         return -1;
+     }
+ 
++    httpd_probe_peer(fd);
+     local_saddrlen = sizeof(local_saddr);
+     ret = getsockname(fd, (struct sockaddr *)&local_saddr, &local_saddrlen);
+     if (ret == -1) {
+@@ -318,7 +365,6 @@ httpd_accept_connection(httpd_t *httpd, int server_fd, int is_ipv6)
+         logger_log(httpd->logger, LOGGER_INFO, "ipv6 zone_id mismatch: local_zone_id = %u, remote_zone_id = %u",
+ 		   local_zone_id, remote_zone_id);
+     }      
+-    assert (local_zone_id == remote_zone_id);
+ 
+     ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, local_zone_id);
+     if (ret == -1) {
+@@ -362,7 +408,8 @@ httpd_thread(void *arg)
+     httpd_t *httpd = arg;
+     char http[] = "HTTP/1.1";
+     char event[] = "EVENT/1.0";
+-    char buffer[1024];
++    char buffer[1025];  /* one spare byte, to terminate text that is logged */
++    const size_t buffer_size = sizeof(buffer) - 1;
+ 
+     bool logger_debug = (logger_get_level(httpd->logger) >= LOGGER_DEBUG);
+     assert(httpd);
+@@ -422,6 +469,9 @@ httpd_thread(void *arg)
+             continue;
+         } else if (nfds_set == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            if (sock_err == EINTR) {
++                continue;
++            }
+             logger_log(httpd->logger, LOGGER_ERR,
+                        "httpd error in select: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;
+@@ -499,7 +549,7 @@ httpd_thread(void *arg)
+                 int readstart = 0;
+                 new_request = 0;
+                 while (readstart < 8) {
+-                    int ret = recv(connection->socket_fd, buffer + readstart, sizeof(buffer) - readstart, 0);
++                    int ret = recv(connection->socket_fd, buffer + readstart, buffer_size - readstart, 0);
+                     if (ret == 0) {
+                         logger_log(httpd->logger, LOGGER_DEBUG, "client closed connection on socket %d",
+                                    connection->socket_fd);
+@@ -525,7 +575,7 @@ httpd_thread(void *arg)
+                     http_request_set_reverse(connection->request);  
+                 }
+             } else {
+-                int ret = recv(connection->socket_fd, buffer, sizeof(buffer), 0);
++                int ret = recv(connection->socket_fd, buffer, buffer_size, 0);
+                 if (ret == 0) {
+                     httpd_remove_connection(httpd, connection, 0);
+                     continue;
+@@ -597,7 +647,7 @@ httpd_thread(void *arg)
+                     while (written < datalen) {
+                         ret = send(connection->socket_fd, data+written, datalen-written, 0);
+                         if (ret == -1) {
+-                            logger_log(httpd->logger, LOGGER_ERR, "httpd error in sending data");
++                            logger_log(httpd->logger, LOGGER_ERR, "httpd error in sending data: %s", SOCKET_ERROR_STRING(SOCKET_GET_ERROR()));
+                             break;
+                         }
+                         written += ret;
+@@ -617,6 +667,12 @@ httpd_thread(void *arg)
+         }
+     }
+ 
++    MUTEX_LOCK(httpd->run_mutex);
++    if (httpd->running) {
++        logger_log(httpd->logger, LOGGER_ERR, "httpd: server thread stopped after an error");
++    }
++    MUTEX_UNLOCK(httpd->run_mutex);
++
+     /* Remove all connections that are still connected */
+     for (int i = 0; i < httpd->max_connections; i++) {
+         http_connection_t *connection = &httpd->connections[i];
+@@ -716,6 +772,15 @@ httpd_is_running(httpd_t *httpd)
+     return running;
+ }
+ 
++bool
++httpd_is_serving(httpd_t *httpd)
++{
++    MUTEX_LOCK(httpd->run_mutex);
++    bool serving = httpd->running;
++    MUTEX_UNLOCK(httpd->run_mutex);
++    return serving;
++}
++
+ void
+ httpd_stop(httpd_t *httpd)
+ {
+diff --git a/lib/httpd.h b/lib/httpd.h
+index 72cc137..64aa6db 100644
+--- a/lib/httpd.h
++++ b/lib/httpd.h
+@@ -39,6 +39,7 @@ struct httpd_callbacks_s {
+ typedef struct httpd_callbacks_s httpd_callbacks_t;
+ bool httpd_nohold(httpd_t *httpd);
+ void httpd_remove_known_connections(httpd_t *httpd);
++bool httpd_is_serving(httpd_t *httpd);
+ void httpd_remove_connections_by_type(httpd_t *httpd, connection_type_t type);
+ 
+ int httpd_set_connection_type (httpd_t *http, void *user_data, connection_type_t type);
+diff --git a/lib/raop.c b/lib/raop.c
+index 07564e1..011fe5d 100644
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -274,7 +274,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+                 char ipaddr[40] = { '\0' };
+                 utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, ipaddr, (int) (sizeof(ipaddr)));
+                 if (httpd_nohold(raop->httpd) && !ble) {
+-                    logger_log(raop->logger, LOGGER_INFO, "*****\"nohold\" feature: switch to new connection request from %s", ipaddr);		  
++                    logger_log(raop->logger, LOGGER_WARNING, "*****\"nohold\" feature: switch to new connection request from %s", ipaddr);		  
+                     httpd_remove_known_connections(raop->httpd);
+                     if (raop->callbacks.video_reset) {
+                         raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_NOHOLD);
+@@ -858,6 +858,10 @@ raop_stop_httpd(raop_t *raop) {
+     httpd_stop(raop->httpd);
+ }
+ 
++bool raop_httpd_alive(raop_t *raop) {
++    return httpd_is_serving(raop->httpd);
++}
++
+ void raop_remove_known_connections(raop_t * raop) {
+     httpd_remove_known_connections(raop->httpd);
+ }
+diff --git a/lib/raop.h b/lib/raop.h
+index ac7b69c..06379e2 100644
+--- a/lib/raop.h
++++ b/lib/raop.h
+@@ -141,6 +141,8 @@ RAOP_API void raop_stop_httpd(raop_t *raop);
+ RAOP_API void raop_set_dnssd(raop_t *raop, dnssd_t *dnssd);
+ RAOP_API void raop_destroy(raop_t *raop);
+ RAOP_API void raop_remove_known_connections(raop_t * raop);
++/* false once the server thread has ended, even if nobody stopped it */
++RAOP_API bool raop_httpd_alive(raop_t *raop);
+ RAOP_API void raop_remove_hls_connections(raop_t * raop);
+ RAOP_API void raop_destroy_airplay_video(raop_t *raop, int id);
+ RAOP_API void raop_playlist_remove(raop_t *raop, void *airplay_video, float position);
+diff --git a/lib/raop_handlers.h b/lib/raop_handlers.h
+index b3f3b17..8a92aea 100644
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -1277,7 +1277,8 @@ raop_handler_teardown(raop_conn_t *conn,
+         }
+     }
+     plist_free(req_root_node);
+-    logger_log(raop->logger, LOGGER_DEBUG, "TEARDOWN request,  96=%d, 110=%d", teardown_96, teardown_110);
++    logger_log(raop->logger, LOGGER_WARNING, "sender ended %s (TEARDOWN)",
++               teardown_96 ? "audio" : teardown_110 ? "mirroring" : "the session");
+   
+     http_response_add_header(response, "Connection", "close");
+   
+diff --git a/lib/raop_rtp.c b/lib/raop_rtp.c
+index 71aac16..314684f 100644
+--- a/lib/raop_rtp.c
++++ b/lib/raop_rtp.c
+@@ -439,6 +439,7 @@ raop_rtp_thread_udp(void *arg)
+         /* On timeout also drain buffered audio whose resend deadline expired. */
+         if (ret == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            if (sock_err == EINTR) continue;
+             logger_log(raop_rtp->logger, LOGGER_ERR,
+                        "raop_rtp error in select %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;
+@@ -449,7 +450,7 @@ raop_rtp_thread_udp(void *arg)
+                 saddrlen = sizeof(saddr);
+                 packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0,
+                                      (struct sockaddr *)&saddr, &saddrlen);
+-                if (packetlen > 0) {
++                if ((int) packetlen > 0) {
+                     memcpy(&raop_rtp->control_saddr, &saddr, saddrlen);
+                     raop_rtp->control_saddr_len = saddrlen;
+                     got_remote_control_saddr = true;
+@@ -457,6 +458,8 @@ raop_rtp_thread_udp(void *arg)
+             } else {
+                 packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0, NULL, NULL);
+             }
++            /* unsigned: an error would pass for a huge packet */
++            if ((int) packetlen < 2) continue;
+             int type_c = packet[1] & ~0x80;
+             logger_log(raop_rtp->logger, LOGGER_DEBUG, "\nraop_rtp type_c 0x%02x, packetlen = %d", type_c, packetlen);
+ 
+@@ -562,6 +565,7 @@ raop_rtp_thread_udp(void *arg)
+             // Receiving audio data here
+             saddrlen = sizeof(saddr);
+             packetlen = recvfrom(raop_rtp->dsock, (char *)packet, sizeof(packet), 0, NULL, NULL);
++            if ((int) packetlen < 0) continue;
+             // rtp payload type
+             //int type_d = packet[1] & ~0x80;
+             //logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp_thread_udp type_d 0x%02x, packetlen = %d", type_d, packetlen);
+@@ -804,7 +808,8 @@ raop_rtp_stop(raop_rtp_t *raop_rtp)
+     /* Check that we are running and thread is not
+      * joined (should never be while still running) */
+     MUTEX_LOCK(raop_rtp->run_mutex);
+-    if (!raop_rtp->running || raop_rtp->joined) {
++    /* a thread that ended by itself still has to be joined, and its sockets closed */
++    if (raop_rtp->joined) {
+         MUTEX_UNLOCK(raop_rtp->run_mutex);
+         return;
+     }
+diff --git a/lib/raop_rtp_mirror.c b/lib/raop_rtp_mirror.c
+index 2efee1b..fcd4343 100644
+--- a/lib/raop_rtp_mirror.c
++++ b/lib/raop_rtp_mirror.c
+@@ -173,6 +173,9 @@ raop_rtp_mirror_init_aes(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t *streamCon
+ }
+ 
+ #define RAOP_PACKET_LEN 32768
++/* far above any real frame */
++#define MAX_PAYLOAD (32 * 1024 * 1024)
++
+ /**
+  * Mirror
+  */
+@@ -236,6 +239,7 @@ raop_rtp_mirror_thread(void *arg)
+             continue;
+         } else if (ret == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            if (sock_err == EINTR) continue;
+             logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                        "raop_rtp_mirror error in select %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;
+@@ -308,9 +312,10 @@ raop_rtp_mirror_thread(void *arg)
+             }
+ 
+             if (payload == NULL && ret == 0) {
+-                logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG,
++                logger_log(raop_rtp_mirror->logger, LOGGER_WARNING,
+                            "raop_rtp_mirror tcp socket was closed by client (recv returned 0); got %d bytes of 128 byte header",readstart);
+                 FD_CLR(stream_fd, &rfds);
++                CLOSESOCKET(stream_fd);
+                 stream_fd = -1;
+                 continue;
+             } else if (payload == NULL && ret == -1) {
+@@ -318,7 +323,7 @@ raop_rtp_mirror_thread(void *arg)
+                 if (sock_err == SOCKET_ERRORNAME(EAGAIN) || sock_err == SOCKET_ERRORNAME(EWOULDBLOCK)) continue; // Timeouts can happen even if the connection is fine
+                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                            "raop_rtp_mirror error  in header recv: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+-                if (sock_err == SOCKET_ERRORNAME(ECONNRESET)) conn_reset = true;; 
++                conn_reset = true;
+                 break;
+             }
+ 
+@@ -367,7 +372,13 @@ raop_rtp_mirror_thread(void *arg)
+             /* "streaming report" packets have no timestamp in packet[8:15] */
+ 
+             if (payload == NULL) {
+-                payload = malloc(payload_size);
++                payload = (payload_size >= 0 && payload_size <= MAX_PAYLOAD) ? malloc(payload_size + 1) : NULL;
++                if (!payload) {
++                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
++                               "raop_rtp_mirror: bad payload size %d, stream is out of step", payload_size);
++                    conn_reset = true;
++                    break;
++                }
+                 readstart = 0;
+             }
+ 
+@@ -386,7 +397,7 @@ raop_rtp_mirror_thread(void *arg)
+                 int sock_err = SOCKET_GET_ERROR();
+                 if (sock_err == SOCKET_ERRORNAME(EAGAIN) || sock_err == SOCKET_ERRORNAME(EWOULDBLOCK)) continue; // Timeouts can happen even if the connection is fine
+                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror error in recv: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+-                if (errno == SOCKET_ERRORNAME(ECONNRESET)) conn_reset = true;
++                conn_reset = true;
+                 break;
+             }
+ 
+@@ -586,10 +597,12 @@ raop_rtp_mirror_thread(void *arg)
+                 }
+                 if (!video_stream_suspended && (packet[6] == 0x56 || packet[6] == 0x5e)) {
+                     video_stream_suspended = true;
++                    logger_log(raop_rtp_mirror->logger, LOGGER_WARNING, "sender paused the picture (screen locked or off)");
+                     raop_rtp_mirror->callbacks.video_pause(raop_rtp_mirror->callbacks.cls);
+                 } else if (video_stream_suspended && (packet[6] == 0x16 || packet[6] == 0x1e)) {
+                     raop_rtp_mirror->callbacks.video_resume(raop_rtp_mirror->callbacks.cls);
+                     video_stream_suspended = false;
++                    logger_log(raop_rtp_mirror->logger, LOGGER_WARNING, "sender resumed the picture");
+                 }
+ 
+                 assert (raop_rtp_mirror->callbacks.video_set_codec);
+@@ -626,11 +639,12 @@ raop_rtp_mirror_thread(void *arg)
+                 if (sps_pps) {
+                     free(sps_pps);
+                     sps_pps = NULL;
++                    prepend_sps_pps = false;
+                 }
+                 /* test for a H265 VPS/SPS/PPS */
+                 unsigned char hvc1[] = { 0x68, 0x76, 0x63, 0x31 };
+ 
+-                if (!memcmp(payload + 4, hvc1, 4)) {
++                if (payload_size >= 8 && !memcmp(payload + 4, hvc1, 4)) {
+                     /* hvc1 HECV detected */
+                     if (codec == VIDEO_CODEC_UNKNOWN) {
+                         codec = VIDEO_CODEC_H265;
+@@ -652,8 +666,9 @@ raop_rtp_mirror_thread(void *arg)
+                     unsigned char pps_start_code[] = { 0xa2, 0x00, 0x01, 0x00 };
+ 
+                     unsigned char * ptr = payload + 0x75;
++                    const unsigned char *end = payload + payload_size;
+  
+-                    if (memcmp(ptr, vps_start_code, 4)) {
++                    if (end - ptr < 5 || memcmp(ptr, vps_start_code, 4)) {
+                         logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "non-conforming HEVC VPS/SPS/PPS payload (VPS)");
+                         raop_rtp_mirror->callbacks.video_pause(raop_rtp_mirror->callbacks.cls);
+                         break;
+@@ -667,7 +682,7 @@ raop_rtp_mirror_thread(void *arg)
+                         free(str);
+                     }
+                     ptr += vps_size;
+-                    if (memcmp(ptr, sps_start_code, 4)) {
++                    if (vps_size < 0 || end - ptr < 5 || memcmp(ptr, sps_start_code, 4)) {
+                         logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "non-conforming HEVC VPS/SPS/PPS payload (SPS)");
+                         raop_rtp_mirror->callbacks.video_pause(raop_rtp_mirror->callbacks.cls);
+                         break;
+@@ -681,13 +696,17 @@ raop_rtp_mirror_thread(void *arg)
+                         free(str);
+                     }
+                     ptr += sps_size;
+-                    if (memcmp(ptr, pps_start_code, 4)) {
++                    if (sps_size < 0 || end - ptr < 5 || memcmp(ptr, pps_start_code, 4)) {
+                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "non-conforming HEVC VPS/SPS/PPS payload (PPS)");			
+                         raop_rtp_mirror->callbacks.video_pause(raop_rtp_mirror->callbacks.cls);
+                         break;
+                     }
+                     short pps_size = byteutils_get_short_be(ptr, 3);
+                     ptr += 5;
++                    if (pps_size < 0 || end - ptr < pps_size) {
++                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "non-conforming HEVC VPS/SPS/PPS payload (size)");
++                        break;
++                    }
+                     unsigned char *pps = ptr;
+                     if (logger_debug) {
+                         char *str = utils_data_to_string(pps, pps_size, 16);
+@@ -726,6 +745,11 @@ raop_rtp_mirror_thread(void *arg)
+                         conn_reset = true;
+                         break;
+                     }
++                    if (payload_size < 11 || byteutils_get_short_be(payload, 6) < 0 ||
++                        byteutils_get_short_be(payload, 6) > payload_size - 11) {
++                        logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "SPS+PPS packet too short: %d", payload_size);
++                        break;
++                    }
+                     short sps_size = byteutils_get_short_be(payload,6);
+                     unsigned char *sequence_parameter_set = payload + 8;
+                     short pps_size = byteutils_get_short_be(payload, sps_size + 9);
+@@ -754,6 +778,9 @@ raop_rtp_mirror_thread(void *arg)
+                     } else if (data_size < 0) {
+                         logger_log(raop_rtp_mirror->logger, LOGGER_ERR, " pps_sps error: packet remainder size = %d < 0", data_size);
+                     }
++                    if (data_size < 0 || pps_size < 0) {
++                        break;
++                    }
+ 
+                     // Copy the sps and pps into a buffer to prepend to the next NAL unit.
+                     sps_pps_len = sps_size + pps_size + 8;
+@@ -817,6 +844,7 @@ raop_rtp_mirror_thread(void *arg)
+                             logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "%s", plist_xml);
+                             free(plist_xml);
+                         }
++                        plist_free(root_node);
+                     }
+                 }
+                 break;
+@@ -835,6 +863,8 @@ raop_rtp_mirror_thread(void *arg)
+             }
+         }
+     }
++    free(payload);
++    free(sps_pps);
+     /* Close the stream file descriptor */
+     if (stream_fd != -1) {
+         CLOSESOCKET(stream_fd);
+@@ -854,8 +884,7 @@ raop_rtp_mirror_thread(void *arg)
+     }
+ 
+     if (unsupported_codec) {
+-        CLOSESOCKET(raop_rtp_mirror->mirror_data_sock);
+-        raop_rtp_mirror_stop(raop_rtp_mirror);
++        /* raop_rtp_mirror_stop() joins this thread and closes the socket */
+         raop_rtp_mirror->callbacks.video_reset(raop_rtp_mirror->callbacks.cls, RESET_TYPE_RTP_SHUTDOWN);
+     }
+ 
+@@ -939,7 +968,9 @@ void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror) {
+     /* Check that we are running and thread is not
+      * joined (should never be while still running) */
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+-    if (!raop_rtp_mirror->running || raop_rtp_mirror->joined) {
++    /* a thread that ended by itself still has to be joined, or this object is freed under it, and the
++     * next start does nothing */
++    if (raop_rtp_mirror->joined) {
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+         return;
+     }

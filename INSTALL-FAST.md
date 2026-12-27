@@ -70,6 +70,29 @@ screen. `GPU` means the direct route was off or not available. `Drops` should st
 | Stutter, or Decode above about 30 ms | Set **Resolution** to Custom, 1280 by 800, then try **Maximum FPS** 30 |
 | Still stutters | Set **H.265 (HEVC)** to Off |
 
+## 5. After a crash or disconnect
+
+1. Open the app again, go to **Logs** and tap the export (share) button. Send the file to yourself.
+2. The file covers earlier runs too, and is kept while the app's screen is closed. Look near the time it happened:
+
+| Line in the log | Meaning |
+| --- | --- |
+| `sender ended the session (TEARDOWN)` | Normal: the iPhone or Mac stopped it |
+| `RAOP connection closed by the sender` without a TEARDOWN | The sender dropped the connection |
+| `RAOP connection lost`, `Video connection lost` | Network problem |
+| `Nothing heard from the sender for 7 s` | The connection has stalled; Wi-Fi signal and speed follow on the same line |
+| `Disconnecting: nothing heard from the sender for 30 s` | The app cleaned up a dead session so that a new one can connect |
+| `"nohold" feature: switch to new connection` | Another device took over |
+| `Video problem: ...` | The decoder failed, and what the app did about it |
+| `Session 60 s: ...` | Written every 30 s: decode time, drops, waits, Wi-Fi, memory, heat |
+| `Main thread stuck` | The app froze; the lines below show where |
+| `PREVIOUS RUN: ...` | How the last run crashed or was stopped |
+
+The file contains your device names and local network addresses. Video links are left out.
+
+If the server keeps being stopped in the background, open **Settings > Apps > AirPlay Fast > Battery** on the
+tablet and choose **Unrestricted** (called "Optimize battery usage" on older versions).
+
 ## What changed
 
 Merged pull requests: 68, 75, 81, 103, 108, 120, 121, 123, 124, 125, and the persistent surface from 76.
@@ -84,3 +107,8 @@ Added:
 - The automatic resolution fits what the decoder can sustain.
 - The log file is written in the background.
 - Fixes for issues 118 (remote buttons) and 119 (crash on invalid requests).
+- A broken video stream no longer blocks the next one, and network errors no longer stop the server.
+- A sender that vanishes is noticed and disconnected after about 30 seconds.
+- A busy decoder makes the sender slow down instead of dropping frames, and a failed one is restarted.
+- Fix for issue 110 (crash when leaving the app on devices without picture-in-picture).
+- A log that explains crashes and disconnects.

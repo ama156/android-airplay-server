@@ -60,7 +60,10 @@ private:
             if (mVm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
             attached = true;
         }
+        // peers can send any bytes, and the cut above can split a character: not valid for NewStringUTF
+        for (char *p = buf; *p; p++) if (*p & 0x80) *p = '?';
         jstring s = env->NewStringUTF(buf);
+        if (!s) { env->ExceptionClear(); if (attached) mVm->DetachCurrentThread(); return; }
         env->CallVoidMethod(mObj, mMethod, s);
         if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
         env->DeleteLocalRef(s);
