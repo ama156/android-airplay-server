@@ -113,8 +113,8 @@ Added:
 - Frames are shown when they are decoded, not when the next one arrives.
 - Frame callbacks no longer wait for the UI thread.
 - Direct video output is on by default and falls back to the GPU.
-- **Smooth video** (Developer options) holds each frame about 80 ms so that uneven Wi-Fi shows less. Turn it off
-  for the shortest delay.
+- **Smooth video** (Developer options, off by default) holds each frame up to 80 ms so that uneven Wi-Fi shows
+  less.
 - Android's own Wi-Fi power saving is left alone, as in the original app.
 - Low-latency audio is on by default.
 - The automatic resolution fits what the decoder can sustain.

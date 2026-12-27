@@ -82,6 +82,8 @@ class VideoRenderer(ctx: Context) {
     private var _frameIntervalIdx = 0
     private var _frameIntervalCount = 0
     private var _lastOutputFrameNs = 0L
+    // of the frame being fed; feeding thread, or under the lock
+    @Volatile private var arrivedNs = 0L
 
     fun setResolution(w: Int, h: Int) = synchronized(lock) {
         if (w == videoWidth && h == videoHeight) return@synchronized
@@ -247,6 +249,7 @@ class VideoRenderer(ctx: Context) {
             _updateStats(data.size)
             _notePause()
         }
+        arrivedNs = System.nanoTime()
         var since = 0L
         while (true) {
             synchronized(lock) {
@@ -515,6 +518,7 @@ class VideoRenderer(ctx: Context) {
         // when recent frames went in, by pts
         private val ptsUs = LongArray(LATENCY_SLOTS)
         private val inNs = LongArray(LATENCY_SLOTS)
+        private val cameNs = LongArray(LATENCY_SLOTS)
         private var slot = 0
 
         fun start() = worker.start()
@@ -537,6 +541,7 @@ class VideoRenderer(ctx: Context) {
             if (unshown++ == 0) unshownSince = SystemClock.elapsedRealtime()
             ptsUs[slot] = pts
             inNs[slot] = System.nanoTime()
+            cameNs[slot] = arrivedNs
             slot = (slot + 1) % LATENCY_SLOTS
         }
 
@@ -558,7 +563,10 @@ class VideoRenderer(ctx: Context) {
 
         private fun _show(idx: Int, pts: Long) {
             _recordLatency(pts)
-            clock?.let { _waitUntil(it.dueNs(pts * 1000, System.nanoTime())) }
+            clock?.let { clock ->
+                val came = synchronized(ptsUs) { ptsUs.indexOf(pts).let { if (it < 0) 0L else cameNs[it] } }
+                if (came != 0L) _waitUntil(clock.dueNs(pts * 1000, came))
+            }
             _recordOutputFrameTime()
             if (onScreen) {
                 // due now: if two land in one vsync the system shows the newer one instead of queueing both
