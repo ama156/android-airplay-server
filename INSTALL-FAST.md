@@ -45,7 +45,7 @@ FFmpeg, so it is much slower than later ones. Use the release build: debug build
 1. Stop the server in the official app first. Both use port 7000, so only one can run.
 2. Put the tablet and the iPhone or Mac on the same 5 GHz Wi-Fi.
 3. Open AirPlay Fast and allow the permissions it asks for.
-4. In its settings, turn on **Show debug overlay**.
+4. In its settings, turn on **Developer options**, then **Show debug overlay** below it.
 5. On the iPhone, open Control Center > **Screen Mirroring** and pick the tablet.
 
 | Test | What should happen |
@@ -61,12 +61,14 @@ screen. `GPU` means the direct route was off or not available. `Drops` should st
 
 ## 4. If something is wrong
 
+**Direct video output** and **Low latency** are under **Developer options** in the app's settings.
+
 | Problem | Change in settings |
 | --- | --- |
 | Black picture or wrong colors | Turn off **Direct video output** |
 | Crackling sound | Turn off **Low latency** |
-| Stutter, or Decode above about 30 ms | Set the resolution to `1280x800`, then try max FPS 30 |
-| Still stutters | Set H.265 to **Off** |
+| Stutter, or Decode above about 30 ms | Set **Resolution** to Custom, 1280 by 800, then try **Maximum FPS** 30 |
+| Still stutters | Set **H.265 (HEVC)** to Off |
 
 ## What changed
 
