@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.Surface
 import io.github.jqssun.airplay.diag.DiagLog
 import io.github.jqssun.airplay.renderer.DecoderSelector.Companion.videoCaps
+import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 
 class VideoRenderer(ctx: Context) {
@@ -81,9 +82,6 @@ class VideoRenderer(ctx: Context) {
     private var _frameIntervalIdx = 0
     private var _frameIntervalCount = 0
     private var _lastOutputFrameNs = 0L
-    // anchors that map decoder PTS (us) to System.nanoTime() for scheduled rendering
-    private var _ptsBaseUs = Long.MIN_VALUE
-    private var _wallBaseNs = 0L
 
     fun setResolution(w: Int, h: Int) = synchronized(lock) {
         if (w == videoWidth && h == videoHeight) return@synchronized
@@ -490,8 +488,6 @@ class VideoRenderer(ctx: Context) {
         _frameIntervalIdx = 0
         _frameIntervalCount = 0
         _lastOutputFrameNs = 0L
-        _ptsBaseUs = Long.MIN_VALUE
-        _wallBaseNs = 0L
         codec?.let {
             // a failed codec refuses to stop, but still has to give its hardware back
             runCatching { it.stop() }
@@ -513,7 +509,7 @@ class VideoRenderer(ctx: Context) {
     private inner class OutputDrain(private val c: MediaCodec, private val onScreen: Boolean) {
         @Volatile private var stopping = false
         @Volatile var failed = false; private set
-        private val pace = scheduledOutputBufferRelease
+        private val clock = if (scheduledOutputBufferRelease) PlayoutClock(SMOOTH_NS) else null
         private val worker = Thread({ _run() }, "AirPlayVideoOut")
 
         // when recent frames went in, by pts
@@ -561,20 +557,23 @@ class VideoRenderer(ctx: Context) {
         }
 
         private fun _show(idx: Int, pts: Long) {
-            _recordOutputFrameTime()
             _recordLatency(pts)
-            if (pace) {
-                // schedule frame at VSYNC matching its NTP presentation time
-                if (_ptsBaseUs == Long.MIN_VALUE) {
-                    _ptsBaseUs = pts
-                    _wallBaseNs = System.nanoTime()
-                }
-                c.releaseOutputBuffer(idx, _wallBaseNs + (pts - _ptsBaseUs) * 1000L)
-            } else if (onScreen) {
+            clock?.let { _waitUntil(it.dueNs(pts * 1000, System.nanoTime())) }
+            _recordOutputFrameTime()
+            if (onScreen) {
                 // due now: if two land in one vsync the system shows the newer one instead of queueing both
                 c.releaseOutputBuffer(idx, System.nanoTime())
             } else {
                 c.releaseOutputBuffer(idx, true)
+            }
+        }
+
+        // waiting here rather than handing pictures over early: the GPU path shows whatever is newest
+        private fun _waitUntil(due: Long) {
+            while (!stopping) {
+                val left = due - System.nanoTime()
+                if (left <= 0) return
+                LockSupport.parkNanos(left.coerceAtMost(MAX_PARK_NS))
             }
         }
 
@@ -631,6 +630,9 @@ class VideoRenderer(ctx: Context) {
         private const val TAG = "VideoRenderer"
         private const val BENCH_TAG = "BENCHMARK"
         private const val SAFE_FPS = 60
+        // covers most Wi-Fi delays, and few enough pictures for a decoder to hold
+        private const val SMOOTH_NS = 80_000_000L
+        private const val MAX_PARK_NS = 10_000_000L
         private const val INPUT_POLL_MS = 2L
         private const val INPUT_STUCK_MS = 2_000L
         private const val OUTPUT_STUCK_MS = 3_000L

@@ -84,7 +84,7 @@ object Prefs {
     val KEY_PRIORITY = bool(MediaFormat.KEY_PRIORITY, true, restart = true)
     val LOW_LATENCY = bool("low_latency", true)
     val OPERATING_RATE = tri("operating_rate", restart = true)
-    val SCHEDULED_OUTPUT_BUFFER_RELEASE = bool("scheduled_output_buffer_release", false, restart = true)
+    val SCHEDULED_OUTPUT_BUFFER_RELEASE = bool("smooth_video", true, restart = true)
     val AUDIO_AUTO_BUFFER = bool("audio_auto_buffer", true)
     // fixed cushion ms, used only when AUDIO_AUTO_BUFFER is off
     val AUDIO_CUSHION_MS = int("audio_cushion_ms", 40, 1..1000)

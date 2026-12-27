@@ -168,8 +168,8 @@
     <string name="setting_direct_video_desc">Decode mirrored video straight to the screen; turn off if the picture is black or has wrong colors</string>
     <string name="setting_low_latency">Low latency</string>
     <string name="setting_low_latency_desc">Use low-latency audio decoding for output; this uses more power and CPU</string>
-    <string name="setting_scheduled_output_buffer_release">Aligned frame pacing</string>
-    <string name="setting_scheduled_output_buffer_release_desc">Schedule each decoded frame to the VSYNC matching its presentation timestamp</string>
+    <string name="setting_scheduled_output_buffer_release">Smooth video</string>
+    <string name="setting_scheduled_output_buffer_release_desc">Even out frames that arrive unevenly. Adds about 80 ms of delay</string>
     <string name="setting_audio_delay">Override audio delay</string>
     <string name="setting_audio_delay_desc">Set a custom audio latency reported to sender</string>
     <string name="audio_delay_value">%dms</string>
