@@ -113,7 +113,7 @@ Added:
 - Frames are shown when they are decoded, not when the next one arrives.
 - Frame callbacks no longer wait for the UI thread.
 - Direct video output is on by default and falls back to the GPU.
-- Wi-Fi power saving is off while a sender is connected.
+- Android's own Wi-Fi power saving is left alone, as in the original app.
 - Low-latency audio is on by default.
 - The automatic resolution fits what the decoder can sustain.
 - The log file is written in the background.
