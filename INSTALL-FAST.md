@@ -5,6 +5,8 @@ It installs next to the official app, as "AirPlay Fast".
 
 ## 1. Build the APK
 
+Already built: `AirPlay-Fast.apk`, in the folder above this one. Skip to step 2 unless you change the code.
+
 1. Install Android Studio, open it once and let the setup wizard finish.
 2. Open **Settings > Languages & Frameworks > Android SDK**.
    - **SDK Platforms**: tick Android API 37.0.
@@ -92,6 +94,12 @@ The file contains your device names and local network addresses. Video links are
 
 If the server keeps being stopped in the background, open **Settings > Apps > AirPlay Fast > Battery** on the
 tablet and choose **Unrestricted** (called "Optimize battery usage" on older versions).
+
+## Galaxy Tab A 10.1 (SM-T515)
+
+Start with everything on its default. If it stutters, set **Resolution** to Custom, 1728 by 1080, then
+1280 by 800, then set **Maximum FPS** to 30. On Android 11 the picture can stay black after you leave the
+app and come back, until something changes on the iPhone screen.
 
 ## What changed
 
