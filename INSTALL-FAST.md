@@ -101,6 +101,9 @@ Start with everything on its default. If it stutters, set **Resolution** to Cust
 1280 by 800, then set **Maximum FPS** to 30. On Android 11 the picture can stay black after you leave the
 app and come back, until something changes on the iPhone screen.
 
+If the picture freezes and the app says this device's Wi-Fi has stopped passing data, turn the tablet's
+Wi-Fi off and on. The tablet still shows "connected" when this happens.
+
 ## What changed
 
 Merged pull requests: 68, 75, 81, 103, 108, 120, 121, 123, 124, 125, and the persistent surface from 76.

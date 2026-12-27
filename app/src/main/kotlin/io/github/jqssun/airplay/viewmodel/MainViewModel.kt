@@ -16,6 +16,7 @@ import io.github.jqssun.airplay.diag.DiagLog
 import io.github.jqssun.airplay.get
 import io.github.jqssun.airplay.observe
 import io.github.jqssun.airplay.service.AirPlayService
+import io.github.jqssun.airplay.service.SessionMonitor
 import io.github.jqssun.airplay.service.AirPlayService.ServerState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -189,6 +190,9 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     val videoScrubPositionMs: StateFlow<Long?> = _videoScrubPositionMs.asStateFlow()
     private var _scrubJob: Job? = null
     private var _lastVideoPlaySeq = 0L
+
+    private val _trouble = MutableStateFlow(SessionMonitor.Trouble.NONE)
+    val trouble: StateFlow<SessionMonitor.Trouble> = _trouble.asStateFlow()
 
     private val _mirroringActive = MutableStateFlow(false)
     val mirroringActive: StateFlow<Boolean> = _mirroringActive.asStateFlow()
@@ -456,6 +460,7 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
                 _videoBuffering.value = false
             }
             _mirroringActive.value = it.mirroringActive.value
+            _trouble.value = it.trouble.value
             _trackInfo.value = it.trackInfo.value
             _clientVolume.value = it.clientVolume()
             _clientVolumeAdjustable.value = it.dacpController?.ready == true

@@ -105,6 +105,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                 if (silenceMs() == SessionMonitor.SERVER_DEAD) _restartServer()
             }
             override fun networkBack() = _advertiseAgain()
+            override fun trouble(trouble: SessionMonitor.Trouble) { _trouble.value = trouble }
         })
     }
 
@@ -145,6 +146,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
     private val _serverState = MutableStateFlow(ServerState.STOPPED)
     val serverState = _serverState.asStateFlow()
+
+    private val _trouble = MutableStateFlow(SessionMonitor.Trouble.NONE)
+    val trouble = _trouble.asStateFlow()
 
     private val _connectionCount = MutableStateFlow(0)
     val connectionCount = _connectionCount.asStateFlow()

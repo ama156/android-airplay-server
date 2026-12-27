@@ -19,7 +19,9 @@
     <string name="server_stopped">Server stopped</string>
     <string name="waiting_for_connection">Waiting for connection...</string>
     <string name="waiting_for_playback">Press start on the sender...</string>
-    <string name="error_starting_server">Error starting server</string>
+    <string name="error_starting_server">The server could not start. If another AirPlay app is running, stop it first.</string>
+    <string name="trouble_wifi">This device\'s Wi-Fi has stopped passing data. Turn Wi-Fi off and on again.</string>
+    <string name="trouble_sender">Connection lost. Waiting for the sender...</string>
     <string name="connected_count">%d connected</string>
     <string name="error_label">Error</string>
     <string name="stopped_label">Stopped</string>

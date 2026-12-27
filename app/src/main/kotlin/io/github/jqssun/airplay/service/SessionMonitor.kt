@@ -13,6 +13,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import io.github.jqssun.airplay.diag.DiagLog
+import java.net.Inet4Address
+import java.net.InetAddress
 
 /**
  * watches a running server: ends sessions whose sender has vanished, asks for a restart if the server
@@ -28,7 +30,11 @@ class SessionMonitor(context: Context, private val host: Host) {
         fun dropSender(reason: String)
         fun serverDied()
         fun networkBack()
+        fun trouble(trouble: Trouble)
     }
+
+    /** why the picture stands still */
+    enum class Trouble { NONE, SENDER, WIFI }
 
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -45,6 +51,10 @@ class SessionMonitor(context: Context, private val host: Host) {
     @Volatile private var mainSeenAt = 0L
     private var mainStuck = false
     private var networkLost = false
+    private var trouble = Trouble.NONE
+    // some routers never answer, which says nothing about the Wi-Fi
+    private var routerAnswers = false
+    @Volatile private var wifi: Network? = null
 
     fun start() {
         if (worker != null) return
@@ -93,16 +103,20 @@ class SessionMonitor(context: Context, private val host: Host) {
             streamLostAt = 0
             warned = false
             dropped = false
+            // the session is over, but nobody can connect until this is fixed
+            if (trouble != Trouble.WIFI || _routerReachable()) _setTrouble(Trouble.NONE)
             return
         }
         if (sessionStart == 0L) {
             sessionStart = now
             lastReport = now
-            DiagLog.log("Session: ${_conditions()}")
+            routerAnswers = _routerReachable()
+            DiagLog.log("Session: ${_conditions()}, router ${if (routerAnswers) "answers" else "does not answer"}")
         }
         val limit = if (streamLostAt > 0) LOST_LIMIT_MS else SILENCE_LIMIT_MS
         if (silence in 0 until WARN_MS) {
             if (warned) DiagLog.log("Sender is back")
+            _setTrouble(Trouble.NONE)
             warned = false
             dropped = false
             if (now - streamLostAt > LOST_LIMIT_MS) streamLostAt = 0
@@ -113,12 +127,29 @@ class SessionMonitor(context: Context, private val host: Host) {
         } else if (silence >= WARN_MS && !warned) {
             warned = true
             DiagLog.log("Nothing heard from the sender for ${silence / 1000} s: ${_conditions()}")
+            val jammed = routerAnswers && !_routerReachable()
+            if (jammed) DiagLog.log("The router does not answer either: this device's Wi-Fi is not passing data")
+            _setTrouble(if (jammed) Trouble.WIFI else Trouble.SENDER)
         }
         if (now - lastReport >= REPORT_MS) {
             lastReport = now
             DiagLog.log("Session ${(now - sessionStart) / 1000} s: ${host.videoStats()}, ${_conditions()}")
         }
     }
+
+    private fun _setTrouble(t: Trouble) {
+        if (t == trouble) return
+        trouble = t
+        host.trouble(t)
+    }
+
+    private fun _routerReachable(): Boolean = runCatching {
+        val gateway = connectivity?.getLinkProperties(wifi ?: return false)?.routes
+            ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway ?: return false
+        // over Wi-Fi even when a VPN or mobile data is the default
+        val address = wifi?.getByName(gateway.hostAddress) ?: InetAddress.getByAddress(gateway.address)
+        (1..PING_TRIES).any { address.isReachable(PING_MS) }
+    }.getOrDefault(false)
 
     // a stuck main thread freezes the screen and ends in "app not responding"
     private fun _checkMain(now: Long) {
@@ -150,11 +181,13 @@ class SessionMonitor(context: Context, private val host: Host) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
+            if (wifi == network) wifi = null
             handler?.post { networkLost = true }
             DiagLog.log("Wi-Fi lost")
         }
 
         override fun onAvailable(network: Network) {
+            wifi = network
             DiagLog.log("Wi-Fi available")
             handler?.post {
                 if (networkLost) main.post { host.networkBack() }
@@ -173,5 +206,7 @@ class SessionMonitor(context: Context, private val host: Host) {
         private const val LOST_LIMIT_MS = 10_000L
         private const val REPORT_MS = 30_000L
         private const val MAIN_STUCK_MS = 6_000L
+        private const val PING_TRIES = 3
+        private const val PING_MS = 700
     }
 }

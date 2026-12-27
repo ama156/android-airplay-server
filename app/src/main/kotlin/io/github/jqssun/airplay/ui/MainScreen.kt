@@ -51,6 +51,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.jqssun.airplay.Prefs
 import io.github.jqssun.airplay.R
 import io.github.jqssun.airplay.service.AirPlayService.ServerState
+import io.github.jqssun.airplay.service.SessionMonitor.Trouble
 import io.github.jqssun.airplay.ui.gestures.BrightnessState
 import io.github.jqssun.airplay.ui.gestures.DoubleTapIndicator
 import io.github.jqssun.airplay.ui.gestures.GestureInfoText
@@ -688,6 +689,9 @@ private fun OverviewContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
                 }
+                if (state == ServerState.RUNNING) {
+                    TroubleBanner(viewModel, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+                }
                 if (state == ServerState.RUNNING && mirroringActive) {
                     Row(modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) {
                         IconButton(onClick = onPip, modifier = Modifier.dpadFocus()) {
@@ -845,6 +849,7 @@ private fun FullscreenVideo(
         if (debugEnabled) {
             DebugOverlay(debugInfo, Modifier.align(Alignment.TopStart).padding(8.dp))
         }
+        TroubleBanner(viewModel, Modifier.align(Alignment.BottomCenter).padding(24.dp))
         var showRes by remember { mutableStateOf(false) }
         LaunchedEffect(videoResolution) {
             if (videoResolution.isNotEmpty()) {
@@ -863,6 +868,22 @@ private fun FullscreenVideo(
                 color = Color.White.copy(alpha = 0.6f)
             )
         }
+    }
+}
+
+// a frozen picture looks like a crash: say what is being waited for
+@Composable
+private fun TroubleBanner(viewModel: MainViewModel, modifier: Modifier = Modifier) {
+    val trouble by viewModel.trouble.collectAsState()
+    if (trouble == Trouble.NONE) return
+    Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.errorContainer) {
+        Text(
+            text = stringResource(if (trouble == Trouble.WIFI) R.string.trouble_wifi else R.string.trouble_sender),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+        )
     }
 }
 
