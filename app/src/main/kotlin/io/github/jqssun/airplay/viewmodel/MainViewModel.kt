@@ -264,7 +264,7 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     private fun persistLogsLocked() {
         if (_logWritePending) return
         _logWritePending = runCatching {
-            _logWriter.schedule({
+            _logWriter.schedule(Runnable {
                 val lines = synchronized(_logLock) {
                     _logWritePending = false
                     _logList.toList()
