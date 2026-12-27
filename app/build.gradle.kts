@@ -11,7 +11,8 @@ val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
 }
 
-val allAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+// phones and tablets
+val allAbis = listOf("arm64-v8a", "armeabi-v7a")
 
 android {
     namespace = "io.github.jqssun.airplay"
@@ -30,11 +31,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.github.jqssun.airplay"
+        // installs next to the official app
+        applicationId = "io.github.jqssun.airplay.fast"
         minSdk = 23
         targetSdk = 37
         versionCode = 36
-        versionName = "0.0.36"
+        versionName = "0.0.36-fast1"
 
         externalNativeBuild {
             cmake {
@@ -57,7 +59,8 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            // without a release key, the local debug key makes it installable
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             ndk { abiFilters += allAbis }
         }
         // debuggable build with HWASan (arm64) + UBSan in native code

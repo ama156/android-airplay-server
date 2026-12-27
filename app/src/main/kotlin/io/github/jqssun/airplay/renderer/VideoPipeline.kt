@@ -6,6 +6,9 @@ import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -36,7 +39,9 @@ class VideoPipeline {
     private var surfaceTexture: SurfaceTexture? = null
     var inputSurface: Surface? = null; private set
 
-    @Volatile private var frameAvailable = false
+    private var framesAvailable = 0
+    // without a looper of its own SurfaceTexture reports frames on the main thread, behind all UI work
+    private var frameThread: HandlerThread? = null
     private var pendingDisplay: Surface? = null
     private var displayDirty = false
     private var binding = false
@@ -84,6 +89,7 @@ class VideoPipeline {
     }
 
     private fun _loop() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
         try {
             egl = EglCore()
             _initGl()
@@ -100,18 +106,18 @@ class VideoPipeline {
         while (true) {
             var newDisplay: Surface? = null
             var displayChanged = false
-            var doFrame = false
+            var frames = 0
             synchronized(lock) {
-                while (running && !frameAvailable && !displayDirty) lock.wait()
+                while (running && framesAvailable == 0 && !displayDirty) lock.wait()
                 if (running && displayDirty) {
                     newDisplay = pendingDisplay
                     displayChanged = true
                     displayDirty = false
                     binding = true
                 }
-                if (running && frameAvailable) {
-                    frameAvailable = false
-                    doFrame = true
+                if (running) {
+                    frames = framesAvailable
+                    framesAvailable = 0
                 }
             }
             if (!running) break
@@ -119,7 +125,7 @@ class VideoPipeline {
                 _bindDisplay(newDisplay)
                 synchronized(lock) { binding = false; lock.notifyAll() }
             }
-            if (doFrame) _consumeAndDraw()
+            if (frames > 0) _consumeAndDraw(frames)
         }
         _releaseGl()
     }
@@ -127,6 +133,8 @@ class VideoPipeline {
     private fun _bindDisplay(surface: Surface?) {
         val egl = egl ?: return
         if (window != EGL14.EGL_NO_SURFACE) {
+            // the setting belongs to the surface and would stay for the decoder that uses it next
+            egl.swapInterval(1)
             egl.makeCurrent()
             egl.destroySurface(window)
             window = EGL14.EGL_NO_SURFACE
@@ -138,24 +146,28 @@ class VideoPipeline {
             return
         }
         egl.makeCurrent(window)
+        // don't wait for vsync: the system shows the newest picture, instead of a queue building up
+        egl.swapInterval(0)
         winW = egl.query(window, EGL14.EGL_WIDTH)
         winH = egl.query(window, EGL14.EGL_HEIGHT)
         // an idle source sends no new frames, so repaint last one or new surface stays black
         if (hasFrame) _render()
     }
 
-    private fun _consumeAndDraw() {
+    // each update takes one queued picture: take them all and draw only the newest
+    private fun _consumeAndDraw(frames: Int) {
         val st = surfaceTexture ?: return
         val egl = egl ?: return
         if (window == EGL14.EGL_NO_SURFACE) {
             // no display: keep consuming so decoder doesn't stall
             egl.makeCurrent()
-            st.updateTexImage()
+            repeat(frames) { st.updateTexImage() }
+            st.getTransformMatrix(texMatrix)
             hasFrame = true
             return
         }
         egl.makeCurrent(window)
-        st.updateTexImage()
+        repeat(frames) { st.updateTexImage() }
         st.getTransformMatrix(texMatrix)
         hasFrame = true
         _render()
@@ -193,9 +205,11 @@ class VideoPipeline {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         surfaceTexture = SurfaceTexture(oesTex).also {
             if (videoW > 0 && videoH > 0) it.setDefaultBufferSize(videoW, videoH)
-            it.setOnFrameAvailableListener {
-                synchronized(lock) { frameAvailable = true; lock.notifyAll() }
-            }
+            val worker = HandlerThread("VideoPipelineFrames", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
+            frameThread = worker
+            it.setOnFrameAvailableListener({
+                synchronized(lock) { framesAvailable++; lock.notifyAll() }
+            }, Handler(worker.looper))
         }
     }
 
@@ -222,6 +236,10 @@ class VideoPipeline {
     }
 
     private fun _releaseGl() {
+        surfaceTexture?.setOnFrameAvailableListener(null)
+        frameThread?.quitSafely()
+        frameThread = null
+        synchronized(lock) { framesAvailable = 0 }
         surfaceTexture?.release()
         surfaceTexture = null
         inputSurface?.release()

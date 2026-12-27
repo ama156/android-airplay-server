@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AirPlay Server</string>
+    <string name="app_name">AirPlay Fast</string>
 
     <!-- Notification -->
     <string name="notification_channel">AirPlay Service</string>
@@ -162,6 +162,8 @@
     <string name="chip_auto">Auto</string>
     <string name="chip_on">On</string>
     <string name="chip_off">Off</string>
+    <string name="setting_direct_video">Direct video output</string>
+    <string name="setting_direct_video_desc">Decode mirrored video straight to the screen; turn off if the picture is black or has wrong colors</string>
     <string name="setting_low_latency">Low latency</string>
     <string name="setting_low_latency_desc">Use low-latency audio decoding for output; this uses more power and CPU</string>
     <string name="setting_scheduled_output_buffer_release">Aligned frame pacing</string>
@@ -196,6 +198,7 @@
     <string name="debug_fps_bitrate">FPS: %1$d  Bitrate: %2$s</string>
     <string name="debug_frames_drops">Frames: %1$d  Drops: %2$d</string>
     <string name="debug_jitter">Jitter: %1$s</string>
+    <string name="debug_decode_latency">Decode: %1$.1f ms (%2$s)</string>
     <string name="debug_audio">%1$s  Receiver: %2$d%%  Sender: %3$d%%</string>
     <string name="debug_audio_buffer">Buffer: %1$d ms (tgt: %2$d ms)</string>
     <string name="debug_audio_glitch">Glitch: trim=%1$d drop=%2$d sil=%3$d ur=%4$d xrun=%5$d</string>

@@ -68,6 +68,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val keyAllowFrameDrop by viewModel.pref(Prefs.KEY_ALLOW_FRAME_DROP).collectAsState()
     val realtimeDecoderPriority by viewModel.pref(Prefs.KEY_PRIORITY).collectAsState()
     val lowLatency by viewModel.pref(Prefs.LOW_LATENCY).collectAsState()
+    val directVideo by viewModel.pref(Prefs.DIRECT_VIDEO).collectAsState()
     val operatingRate by viewModel.pref(Prefs.OPERATING_RATE).collectAsState()
     val scheduledOutputBufferRelease by viewModel.pref(Prefs.SCHEDULED_OUTPUT_BUFFER_RELEASE).collectAsState()
     val benchmarkLog by viewModel.pref(Prefs.BENCHMARK_LOG).collectAsState()
@@ -333,6 +334,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 value = operatingRate,
                 options = tri,
                 onValueChange = { viewModel.set(Prefs.OPERATING_RATE, it) }
+            )
+
+            SettingSwitch(
+                title = stringResource(R.string.setting_direct_video),
+                description = stringResource(R.string.setting_direct_video_desc),
+                checked = directVideo,
+                onCheckedChange = { viewModel.set(Prefs.DIRECT_VIDEO, it) }
             )
 
             SettingSwitch(

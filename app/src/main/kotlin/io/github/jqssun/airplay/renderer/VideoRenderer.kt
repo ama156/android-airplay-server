@@ -4,10 +4,12 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import io.github.jqssun.airplay.renderer.DecoderSelector.Companion.videoCaps
+import kotlin.concurrent.thread
 
 class VideoRenderer(ctx: Context) {
 
@@ -33,14 +35,24 @@ class VideoRenderer(ctx: Context) {
     @Volatile var droppedFrames = 0L; private set
     @Volatile var framePacingJitterUs = 0L; private set
 
-    // decoder draws straight to the screen instead of through the GPU. TVs often limit app graphics
-    // to 1080p, so this is the only way to show 4K, and it saves a copy of every frame.
-    // some TVs give the video plane only to a codec configured on a display surface, so a codec that
+    // time from handing a frame to the decoder until its picture is released for display
+    @Volatile var decodeLatencyUs = 0L; private set
+    val outputPath: String get() = if (codecName.isEmpty()) "" else if (direct) "direct" else "GPU"
+
+    // decoder draws straight to the screen instead of through the GPU: one copy and up to one vsync less
+    // per frame, and the only way to show 4K on TVs that limit app graphics to 1080p.
+    // some devices give the video plane only to a codec configured on a display surface, so a codec that
     // started without one stays with the pipeline
     var directOutput = false
-    private var direct = false
+    @Volatile private var direct = false
+    // direct codec that currently draws into the pipeline because there is no display
+    private var parked = false
     private val held = ArrayList<Pair<ByteArray, Long>>()
+    private var heldH265 = false
     private var heldSince = 0L
+
+    private var output: OutputDrain? = null
+    private var feedThread: Thread? = null
 
     var enforceSdr = true
     var keyAllowFrameDrop = true
@@ -72,23 +84,42 @@ class VideoRenderer(ctx: Context) {
         val moved = surface !== displaySurface
         displaySurface = surface
         if (!direct) pipeline.setDisplaySurface(surface)
-        else if (moved) _redirect(surface)
+        else if (moved || parked) _showDirect(surface)
+        // an idle sender may not send another frame, so the held ones cannot wait for it.
+        // off this (main) thread: starting a codec takes a while
+        if (held.isNotEmpty()) thread(name = "AirPlayVideoStart") {
+            synchronized(lock) { if (codec == null && held.isNotEmpty()) _startHeld() }
+        }
     }
 
     fun clearSurface(surface: Surface) = synchronized(lock) {
         if (displaySurface !== surface) return@synchronized
         displaySurface = null
-        if (!direct) pipeline.setDisplaySurface(null)
-        // no display: keep decoding into the pipeline so the picture is there on return
-        else pipeline.inputSurface?.let(::_redirect)
+        // no display: keep decoding into the pipeline so that references stay intact
+        if (!direct) pipeline.setDisplaySurface(null) else if (!parked && !_park()) stopCodec()
     }
 
-    private fun _redirect(target: Surface) {
-        try {
-            codec?.setOutputSurface(target)
+    private fun _park(): Boolean = _redirect(pipeline.inputSurface).also { if (it) parked = true }
+
+    private fun _showDirect(surface: Surface) {
+        if (_redirect(surface)) {
+            parked = false
+        } else if (parked || _park()) {
+            // still decoding, only the way to the screen changes
+            direct = false
+            parked = false
+            pipeline.setDisplaySurface(surface)
+        } else stopCodec()
+    }
+
+    private fun _redirect(target: Surface?): Boolean {
+        val c = codec ?: return false
+        return try {
+            c.setOutputSurface(target ?: return false)
+            true
         } catch (e: Exception) {
-            Log.w(TAG, "codec refused the new surface, resetting", e)
-            stopCodec()
+            Log.w(TAG, "codec refused the new surface", e)
+            false
         }
     }
 
@@ -110,11 +141,27 @@ class VideoRenderer(ctx: Context) {
             }
             .reduceOrNull { (w1, h1), (w2, h2) -> minOf(w1, w2) to minOf(h1, h2) } ?: (1920 to 1080)
 
+    // largest size with the same shape that the decoders can keep up with; never below 1080p, since
+    // some vendors under-report
+    fun sustainable(w: Int, h: Int, fps: Int): Pair<Int, Int> = synchronized(lock) {
+        val rate = fps.coerceAtMost(SAFE_FPS)
+        val short = minOf(w, h)
+        if (short <= MIN_AUTO_SHORT_SIDE || _allCanMeet(w, h, rate)) return@synchronized w to h
+        val sizes = AUTO_SHORT_SIDES.filter { it < short }.map { side ->
+            // decoders want even sizes
+            (w.toLong() * side / short).toInt() / 2 * 2 to (h.toLong() * side / short).toInt() / 2 * 2
+        }
+        (sizes.firstOrNull { (sw, sh) -> _allCanMeet(sw, sh, rate) } ?: sizes.last())
+            .also { Log.i(TAG, "decoder cannot sustain ${w}x$h at $rate fps, asking for ${it.first}x${it.second}") }
+    }
+
+    private fun _allCanMeet(w: Int, h: Int, fps: Int) =
+        listOfNotNull(avcDecoder?.let { it to DecoderSelector.AVC }, hevcDecoder?.let { it to DecoderSelector.HEVC })
+            .all { (info, mime) -> selector.canMeet(info, mime, w, h, fps) }
+
     // strict decoders refuse to start above their rate limit, which leaves the screen black
     fun limitFps(w: Int, h: Int): Int = synchronized(lock) {
-        val supported = requestedFps <= SAFE_FPS ||
-            listOfNotNull(avcDecoder?.let { it to DecoderSelector.AVC }, hevcDecoder?.let { it to DecoderSelector.HEVC })
-                .all { (info, mime) -> selector.canMeet(info, mime, w, h, requestedFps) }
+        val supported = requestedFps <= SAFE_FPS || _allCanMeet(w, h, requestedFps)
         maxFps = if (supported) requestedFps else SAFE_FPS
         if (!supported) Log.w(TAG, "decoder cannot do ${w}x$h at $requestedFps fps, using $maxFps")
         maxFps
@@ -127,7 +174,7 @@ class VideoRenderer(ctx: Context) {
 
     private fun _resetStats() {
         fps = 0; bitrateBps = 0; frameCount = 0; codecName = ""
-        droppedFrames = 0; framePacingJitterUs = 0
+        droppedFrames = 0; framePacingJitterUs = 0; decodeLatencyUs = 0
         _framesThisSec = 0; _bytesThisSec = 0
     }
 
@@ -150,47 +197,57 @@ class VideoRenderer(ctx: Context) {
     private fun _emitBenchmarkLine() {
         val msg = "fps=$fps bitrate=${bitrateBps / 1000}kbps " +
             "jitter=${framePacingJitterUs}us frames=$frameCount " +
-            "dropped=$droppedFrames direct=$direct codec=$codecName " +
+            "dropped=$droppedFrames decode=${decodeLatencyUs}us out=$outputPath codec=$codecName " +
             "res=${videoWidth}x${videoHeight}"
         Log.i(BENCH_TAG, msg)
         benchmarkLogCallback?.invoke(msg)
     }
 
     fun feedFrame(data: ByteArray, ntpTimeNs: Long, isH265: Boolean) {
+        if (Thread.currentThread() !== feedThread) {
+            feedThread = Thread.currentThread()
+            _raisePriority()
+        }
         synchronized(lock) {
             _updateStats(data.size)
             if (videoWidth == 0 || videoHeight == 0) return
+            if (output?.failed == true) stopCodec()
 
             if (codec == null || isH265 != currentH265) {
-                // a stale reference frame decodes to corruption, so wait for a keyframe to (re)start
-                if (held.isEmpty() && !_isKeyframe(data, isH265)) {
-                    if (codec != null) stopCodec()
-                    return
-                }
+                if (held.isNotEmpty() && isH265 != heldH265) held.clear()
                 if (held.isEmpty()) {
-                    stopCodec()
+                    if (codec != null) stopCodec()
+                    // a stale reference frame decodes to corruption, so wait for a keyframe to (re)start
+                    if (!_isKeyframe(data, isH265)) return
                     heldSince = SystemClock.elapsedRealtime()
+                    heldH265 = isH265
                 }
                 held += data to ntpTimeNs
                 // the screen for a new session opens just after its first frame
-                if (directOutput && displaySurface?.isValid != true &&
-                    SystemClock.elapsedRealtime() - heldSince < DISPLAY_WAIT_MS) return
+                val waiting = directOutput && displaySurface?.isValid != true &&
+                    SystemClock.elapsedRealtime() - heldSince < DISPLAY_WAIT_MS
+                if (!waiting) _startHeld()
+                return
             }
 
             try {
-                if (codec == null) {
-                    startCodec(isH265)
-                    val frames = held.toList()
-                    held.clear()
-                    frames.forEach { (d, t) -> _feedToCodec(d, t); drainOutput() }
-                    return
-                }
                 _feedToCodec(data, ntpTimeNs)
-                drainOutput()
             } catch (e: Exception) {
                 Log.w(TAG, "Codec error, resetting", e)
                 stopCodec()
             }
+        }
+    }
+
+    private fun _startHeld() {
+        val frames = held.toList()
+        held.clear()
+        try {
+            startCodec(heldH265)
+            frames.forEach { (d, t) -> _feedToCodec(d, t) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Codec error, resetting", e)
+            stopCodec()
         }
     }
 
@@ -204,11 +261,12 @@ class VideoRenderer(ctx: Context) {
                 val buf = c.getInputBuffer(idx) ?: return
                 buf.clear()
                 buf.put(data)
+                output?.queued(ntpTimeNs / 1000)
                 c.queueInputBuffer(idx, 0, data.size, ntpTimeNs / 1000, 0)
                 firstFrameQueued = true
                 return
             }
-            drainOutput()
+            if (output?.failed == true) error("decoder output failed")
         }
         droppedFrames++
         Log.w(TAG, "Decoder input queue full; dropping frame. drops=$droppedFrames")
@@ -248,6 +306,7 @@ class VideoRenderer(ctx: Context) {
             try {
                 _startWithLadder(info, mime, screen, h265)
                 direct = true
+                parked = false
                 Log.i(TAG, "Video codec started on the display: $mime ${videoWidth}x${videoHeight} ($codecName)")
                 return
             } catch (e: Exception) {
@@ -309,10 +368,14 @@ class VideoRenderer(ctx: Context) {
             throw e
         }
         codec = c
+        output = OutputDrain(c, onScreen = surface === displaySurface).also { it.start() }
         codecName = (if (h265) "H.265" else "H.264") + " (${c.name})"
     }
 
     private fun stopCodec() {
+        // before the codec goes away, and before the state it shares is reset
+        output?.stop()
+        output = null
         _frameIntervalIdx = 0
         _frameIntervalCount = 0
         _lastOutputFrameNs = 0L
@@ -328,30 +391,87 @@ class VideoRenderer(ctx: Context) {
         held.clear()
         if (direct) {
             direct = false
+            parked = false
             pipeline.forgetFrame()
             displaySurface?.let(pipeline::setDisplaySurface)
         }
     }
 
-    private fun drainOutput() {
-        val c = codec ?: return
-        val info = MediaCodec.BufferInfo()
-        while (true) {
-            val idx = c.dequeueOutputBuffer(info, 0)
-            if (idx < 0) break
+    // shows every picture as soon as the decoder has it. polling from feedFrame instead would hold each one
+    // back until the next frame arrives, and the last one indefinitely, since an idle sender sends nothing.
+    // never takes the renderer lock, so a feed waiting for an input buffer cannot stall it
+    private inner class OutputDrain(private val c: MediaCodec, private val onScreen: Boolean) {
+        @Volatile private var stopping = false
+        @Volatile var failed = false; private set
+        private val pace = scheduledOutputBufferRelease
+        private val worker = Thread({ _run() }, "AirPlayVideoOut")
+
+        // when recent frames went in, by pts
+        private val ptsUs = LongArray(LATENCY_SLOTS)
+        private val inNs = LongArray(LATENCY_SLOTS)
+        private var slot = 0
+
+        fun start() = worker.start()
+
+        fun stop() {
+            stopping = true
+            worker.join()
+        }
+
+        fun queued(pts: Long) = synchronized(ptsUs) {
+            ptsUs[slot] = pts
+            inNs[slot] = System.nanoTime()
+            slot = (slot + 1) % LATENCY_SLOTS
+        }
+
+        private fun _run() {
+            _raisePriority()
+            val info = MediaCodec.BufferInfo()
+            try {
+                while (!stopping) {
+                    // wakes as soon as a picture is ready; the timeout only bounds stop()
+                    val idx = c.dequeueOutputBuffer(info, DRAIN_WAIT_US)
+                    if (idx >= 0) _show(idx, info.presentationTimeUs)
+                }
+            } catch (e: Exception) {
+                if (stopping) return
+                Log.w(TAG, "Decoder output failed", e)
+                failed = true
+            }
+        }
+
+        private fun _show(idx: Int, pts: Long) {
             _recordOutputFrameTime()
-            if (scheduledOutputBufferRelease) {
+            _recordLatency(pts)
+            if (pace) {
                 // schedule frame at VSYNC matching its NTP presentation time
-                val ptsUs = info.presentationTimeUs
                 if (_ptsBaseUs == Long.MIN_VALUE) {
-                    _ptsBaseUs = ptsUs
+                    _ptsBaseUs = pts
                     _wallBaseNs = System.nanoTime()
                 }
-                c.releaseOutputBuffer(idx, _wallBaseNs + (ptsUs - _ptsBaseUs) * 1000L)
+                c.releaseOutputBuffer(idx, _wallBaseNs + (pts - _ptsBaseUs) * 1000L)
+            } else if (onScreen) {
+                // due now: if two land in one vsync the system shows the newer one instead of queueing both
+                c.releaseOutputBuffer(idx, System.nanoTime())
             } else {
                 c.releaseOutputBuffer(idx, true)
             }
         }
+
+        private fun _recordLatency(pts: Long) {
+            val since = synchronized(ptsUs) {
+                val i = ptsUs.indexOf(pts)
+                if (i < 0) return
+                inNs[i]
+            }
+            if (since == 0L) return
+            val us = (System.nanoTime() - since) / 1000
+            decodeLatencyUs = if (decodeLatencyUs == 0L) us else (decodeLatencyUs * 15 + us) / 16
+        }
+    }
+
+    private fun _raisePriority() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
     }
 
     fun release() = synchronized(lock) {
@@ -394,5 +514,9 @@ class VideoRenderer(ctx: Context) {
         private const val FEED_RETRIES = 10
         private const val FIRST_FEED_RETRIES = 50
         private const val DISPLAY_WAIT_MS = 1500L
+        private const val DRAIN_WAIT_US = 20_000L
+        private const val LATENCY_SLOTS = 64
+        private const val MIN_AUTO_SHORT_SIDE = 1080
+        private val AUTO_SHORT_SIDES = listOf(1440, 1200, MIN_AUTO_SHORT_SIDE)
     }
 }

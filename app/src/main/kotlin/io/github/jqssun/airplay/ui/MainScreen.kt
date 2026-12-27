@@ -96,6 +96,32 @@ fun MainScreen(
     onPip: () -> Unit = {},
     onLocalNetwork: () -> Unit = {}
 ) {
+    val direct by viewModel.pref(Prefs.DIRECT_VIDEO).collectAsState()
+    if (!direct) {
+        MainScreenContent(viewModel, isInPip, onSurfaceAvailable, onSurfaceDestroyed, onPip, onLocalNetwork)
+        return
+    }
+    // the decoder draws straight to the surface, so its last picture is lost with it: keep one surface
+    // through fullscreen, tabs and pip, or a sender with a still screen leaves it black
+    val aspect by viewModel.videoAspect.collectAsState()
+    val mirroring by viewModel.mirroringActive.collectAsState()
+    val playback by viewModel.videoPlaybackActive.collectAsState()
+    val pending by viewModel.videoSessionPending.collectAsState()
+    PersistentVideoSurface(aspect, mirroring && !playback && !pending, onSurfaceAvailable, onSurfaceDestroyed) { video ->
+        MainScreenContent(viewModel, isInPip, onSurfaceAvailable, onSurfaceDestroyed, onPip, onLocalNetwork, video)
+    }
+}
+
+@Composable
+private fun MainScreenContent(
+    viewModel: MainViewModel,
+    isInPip: Boolean,
+    onSurfaceAvailable: (android.view.Surface) -> Unit,
+    onSurfaceDestroyed: (android.view.Surface) -> Unit,
+    onPip: () -> Unit,
+    onLocalNetwork: () -> Unit,
+    persistentVideo: (@Composable () -> Unit)? = null
+) {
     var tab by remember { mutableStateOf(Tab.OVERVIEW) }
     var fullscreen by remember { mutableStateOf(false) }
     val pin by viewModel.pinCode.collectAsState()
@@ -107,7 +133,7 @@ fun MainScreen(
     val autoFullscreen by viewModel.pref(Prefs.AUTO_FULLSCREEN).collectAsState()
 
     // don't use movableContentOf: moving AndroidView across subcomposition boundaries makes it crash on reparent
-    val video: @Composable () -> Unit = {
+    val video: @Composable () -> Unit = persistentVideo ?: {
         val aspect by viewModel.videoAspect.collectAsState()
         VideoSurfaceView(
             onSurfaceAvailable = onSurfaceAvailable,
@@ -1095,6 +1121,7 @@ private fun debugOverlaySections(context: Context, info: DebugInfo): List<DebugS
             add(context.getString(R.string.debug_fps_bitrate, info.videoFps, info.bitrateStr))
             add(context.getString(R.string.debug_frames_drops, info.videoFrames, info.droppedFrames))
             add(context.getString(R.string.debug_jitter, info.jitterStr))
+            add(context.getString(R.string.debug_decode_latency, info.decodeLatencyUs / 1000f, info.videoOutput))
         }
     }.takeIf { it.isNotEmpty() }?.let { add(DebugSection(context.getString(R.string.debug_section_video), it)) }
 

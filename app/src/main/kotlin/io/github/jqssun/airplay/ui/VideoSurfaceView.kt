@@ -1,5 +1,6 @@
 package io.github.jqssun.airplay.ui
 
+import android.os.Build
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -18,6 +19,8 @@ fun VideoSurfaceView(
     aspectRatio: Float = 16f / 9f,
     // false = caller sizes the surface (content-scale modes)
     applyAspectRatio: Boolean = true,
+    // keep the surface, and the last picture on it, while the app is in the background (Android 14+)
+    keepInBackground: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val callbacks = remember {
@@ -37,6 +40,9 @@ fun VideoSurfaceView(
     AndroidView(
         factory = { ctx ->
             SurfaceView(ctx).also {
+                if (keepInBackground && Build.VERSION.SDK_INT >= 34) {
+                    it.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+                }
                 it.holder.addCallback(callbacks)
             }
         },

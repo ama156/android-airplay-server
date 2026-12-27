@@ -1,0 +1,26 @@
+diff --git a/lib/http_handlers.h b/lib/http_handlers.h
+index f4bf788..2477929 100644
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -111,7 +111,9 @@ http_handler_scrub(raop_conn_t *conn, http_request_t *request, http_response_t *
+     float scrub_position = 0.0f;
+     if (data) {
+         data++;
+-        const char *position = strstr(data, "=") + 1;
++        /* no value: parse an empty string, which leaves the default */
++        const char *position = strchr(data, '=');
++        position = position ? position + 1 : "";
+         char *end = NULL;
+         double value = strtod(position, &end);
+         if (end && end != position) {
+@@ -134,7 +136,9 @@ http_handler_rate(raop_conn_t *conn, http_request_t *request, http_response_t *r
+     float rate_value = 0.0f;
+     if (data) {
+         data++;
+-        const char *rate = strstr(data, "=") + 1;
++        /* no value: parse an empty string, which leaves the default */
++        const char *rate = strchr(data, '=');
++        rate = rate ? rate + 1 : "";
+         char *end = NULL;
+         float value = strtof(rate, &end);
+         if (end && end != rate) {

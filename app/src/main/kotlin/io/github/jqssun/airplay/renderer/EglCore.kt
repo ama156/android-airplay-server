@@ -42,6 +42,8 @@ class EglCore : AutoCloseable {
 
     fun destroySurface(surface: EGLSurface) = EGL14.eglDestroySurface(display, surface)
 
+    fun swapInterval(n: Int) = EGL14.eglSwapInterval(display, n)
+
     fun swap(surface: EGLSurface) = EGL14.eglSwapBuffers(display, surface)
 
     fun query(surface: EGLSurface, what: Int): Int {

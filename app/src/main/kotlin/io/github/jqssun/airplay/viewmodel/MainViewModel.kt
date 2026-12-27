@@ -30,6 +30,8 @@ import kotlin.math.abs
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 enum class LocalNetworkAccess { GRANTED, ASK, SETTINGS }
@@ -56,6 +58,8 @@ data class DebugInfo(
     val videoFrames: Long = 0,
     val droppedFrames: Long = 0,
     val framePacingJitterUs: Long = 0,
+    val decodeLatencyUs: Long = 0,
+    val videoOutput: String = "",
     val audioCodec: String = "",
     val serverVolume: Int = 100,
     val clientVolume: Int = 100,
@@ -252,15 +256,35 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         _logs.value = snapshot
     }
 
+    // the whole file is rewritten, and lines come from the threads that receive the stream:
+    // write in the background, once per burst
+    private val _logWriter = Executors.newSingleThreadScheduledExecutor()
+    private var _logWritePending = false
+
     private fun persistLogsLocked() {
-        runCatching {
-            logFile.writeText(_logList.joinToString("\n"))
-        }
+        if (_logWritePending) return
+        _logWritePending = runCatching {
+            _logWriter.schedule({
+                val lines = synchronized(_logLock) {
+                    _logWritePending = false
+                    _logList.toList()
+                }
+                runCatching { logFile.writeText(lines.joinToString("\n")) }
+            }, LOG_WRITE_DELAY_MS, TimeUnit.MILLISECONDS)
+        }.isSuccess
+    }
+
+    // already scheduled writes still run
+    override fun onCleared() {
+        _logWriter.shutdown()
+        super.onCleared()
     }
 
     // service binding
     fun bindService(svc: AirPlayService) {
         service = svc
+        // the persistent surface can exist before the service is bound
+        _mirrorSurface?.let(svc::setVideoSurface)
         updateFromService()
     }
 
@@ -276,11 +300,15 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         service?.stopServer()
     }
 
+    private var _mirrorSurface: Surface? = null
+
     fun onSurfaceAvailable(surface: Surface) {
+        _mirrorSurface = surface
         service?.setVideoSurface(surface)
     }
 
     fun onSurfaceDestroyed(surface: Surface) {
+        if (_mirrorSurface === surface) _mirrorSurface = null
         service?.clearVideoSurface(surface)
     }
 
@@ -431,6 +459,7 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     }
 
     private companion object {
+        const val LOG_WRITE_DELAY_MS = 500L
         // post-commit: show the target until within epsilon, give up after the timeout
         const val SCRUB_SETTLE_POLL_MS = 100L
         const val SCRUB_SETTLE_EPSILON_MS = 2_000L

@@ -114,6 +114,7 @@ class AirPlayVideoPlayer(private val context: Context) {
 
     fun setRate(rate: Float) = mainHandler.post {
         val p = player ?: return@post
+        if (!rate.isFinite()) return@post
         if (rate <= 0f) {
             p.playWhenReady = false
         } else {
