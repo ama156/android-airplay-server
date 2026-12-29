@@ -138,10 +138,24 @@ private:
         retired.emplace_back(now, std::move(stream));
     }
 
+    /*
+     * some audio servers (seen on a Samsung tablet after the server had crashed and restarted)
+     * report a wrong device id moments after every start. AAudio takes that for a device change and
+     * disconnects, so reopening it never ends and nothing is heard. OpenSL ES follows device changes
+     * by itself instead of disconnecting. kept for the whole process: the server stays that way
+     */
+    void noteLoss() {  // caller holds mLock
+        const bool early = std::chrono::steady_clock::now() - mOpenedAt < std::chrono::seconds(1);
+        mEarlyLosses = early ? mEarlyLosses + 1 : 0;
+        if (mEarlyLosses < 3 || sAvoidAAudio.exchange(true)) return;
+        mLog->error("AAudio is disconnected right after every start, using OpenSL ES instead");
+    }
+
     // oboe error thread, on device loss: reopen and restart unless tearing down
     void reopenAfterError() {
         std::lock_guard<std::mutex> lk(mLock);
         if (mClosing.load()) return;
+        noteLoss();
         retire(std::move(mStream));
         mTimeline->reprime();
         if (openLocked()) mStream->requestStart();
@@ -166,7 +180,9 @@ private:
             // media use case may have better quality and lower power
             b.setPerformanceMode(oboe::PerformanceMode::PowerSaving)->setUsage(oboe::Usage::Media);
         }
+        if (sAvoidAAudio.load()) b.setAudioApi(oboe::AudioApi::OpenSLES);
         oboe::Result r = b.openStream(mStream);
+        mOpenedAt = std::chrono::steady_clock::now();
         if (r != oboe::Result::OK) {
             mLog->error("Failed to open Oboe stream: %s", oboe::convertToText(r));
             return false;
@@ -206,6 +222,9 @@ private:
     std::shared_ptr<OboeCallbacks> mCallbacks;
     std::shared_ptr<oboe::AudioStream> mStream;
     std::mutex mLock;                    // guards open/close
+    std::chrono::steady_clock::time_point mOpenedAt{};  // guarded by mLock
+    int mEarlyLosses = 0;                // in a row, guarded by mLock
+    static inline std::atomic<bool> sAvoidAAudio{false};
     int32_t mLastXrun = 0;               // debug-poll thread only
 };
 
