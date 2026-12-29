@@ -3,8 +3,11 @@
 
 #include <oboe/Oboe.h>
 #include <atomic>
+#include <chrono>
+#include <deque>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 #include "log_sink.h"
 #include "timeline_buffer.h"
@@ -84,7 +87,7 @@ public:
         if (!openLocked()) return false;
         if (mStream->requestStart() != oboe::Result::OK) {
             mStream->close();
-            mStream.reset();
+            retire(std::move(mStream));
             return false;
         }
         return true;
@@ -96,7 +99,7 @@ public:
         if (mStream) {
             mStream->stop();
             mStream->close();
-            mStream.reset();
+            retire(std::move(mStream));
         }
     }
 
@@ -118,11 +121,28 @@ public:
 private:
     friend class OboeCallbacks;
 
+    /*
+     * frees a closed stream only once oboe is surely done with it. on device loss oboe runs a
+     * detached thread that calls the resampling stream through a raw pointer, before our own
+     * callback: freeing the stream meanwhile (stop() racing with the loss) is a use after free
+     */
+    static void retire(std::shared_ptr<oboe::AudioStream> stream) {
+        using Clock = std::chrono::steady_clock;
+        // never destroyed: error threads may outlive static destruction
+        static auto &lock = *new std::mutex;
+        static auto &retired = *new std::deque<std::pair<Clock::time_point, std::shared_ptr<oboe::AudioStream>>>;
+        if (!stream) return;
+        std::lock_guard<std::mutex> lk(lock);
+        const auto now = Clock::now();
+        while (!retired.empty() && now - retired.front().first > std::chrono::seconds(10)) retired.pop_front();
+        retired.emplace_back(now, std::move(stream));
+    }
+
     // oboe error thread, on device loss: reopen and restart unless tearing down
     void reopenAfterError() {
         std::lock_guard<std::mutex> lk(mLock);
         if (mClosing.load()) return;
-        mStream.reset();
+        retire(std::move(mStream));
         mTimeline->reprime();
         if (openLocked()) mStream->requestStart();
     }

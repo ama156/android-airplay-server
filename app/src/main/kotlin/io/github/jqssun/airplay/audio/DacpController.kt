@@ -51,7 +51,13 @@ class DacpController(ctx: Context) {
         if (id.isEmpty()) return
         try {
             exec.execute {
-                val found = _queryOnce("iTunes_Ctrl_$id._dacp._tcp.local")
+                // nothing may escape here: an uncaught exception on this thread ends the app
+                val found = try {
+                    _queryOnce("iTunes_Ctrl_$id._dacp._tcp.local")
+                } catch (e: Exception) {
+                    Log.w(TAG, "DACP one-shot query failed", e)
+                    null
+                }
                 if (found != null && id == dacpId && host.isEmpty()) {
                     host = found.first
                     port = found.second
@@ -66,7 +72,11 @@ class DacpController(ctx: Context) {
         }
     }
 
-    /** Sends an SRV question to 224.0.0.251:5353 from an ephemeral port; returns (sender ip, port). */
+    /**
+     * Sends an SRV question to 224.0.0.251:5353 from an ephemeral port; returns (sender ip, port).
+     * Asks on each interface by name: a tablet that is only tethered over USB has no default route,
+     * and an unbound multicast send then fails with ENETUNREACH.
+     */
     private fun _queryOnce(name: String): Pair<String, Int>? {
         val q = java.io.ByteArrayOutputStream()
         q.write(byteArrayOf(0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0))
@@ -77,9 +87,24 @@ class DacpController(ctx: Context) {
         }
         q.write(byteArrayOf(0, 0, 33, 0, 1)) // end of name, type SRV, class IN
         val out = q.toByteArray()
-        java.net.DatagramSocket().use { sock ->
+        java.net.MulticastSocket(0).use { sock ->
             sock.soTimeout = 2000
-            sock.send(java.net.DatagramPacket(out, out.size, java.net.InetAddress.getByName("224.0.0.251"), 5353))
+            val question = java.net.DatagramPacket(out, out.size, java.net.InetAddress.getByName("224.0.0.251"), 5353)
+            val asked = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().count { ni ->
+                try {
+                    val usable = ni.isUp && !ni.isLoopback && ni.supportsMulticast() &&
+                        ni.inetAddresses.toList().any { it is java.net.Inet4Address }
+                    if (usable) {
+                        sock.networkInterface = ni
+                        sock.send(question)
+                    }
+                    usable
+                } catch (e: IOException) {
+                    Log.w(TAG, "DACP query on ${ni.name} failed: ${e.message}")
+                    false
+                }
+            }
+            if (asked == 0) return null
             val buf = ByteArray(9000)
             val pkt = java.net.DatagramPacket(buf, buf.size)
             return try {

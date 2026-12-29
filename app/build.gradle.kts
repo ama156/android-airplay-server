@@ -35,8 +35,8 @@ android {
         applicationId = "io.github.jqssun.airplay.fast"
         minSdk = 23
         targetSdk = 37
-        versionCode = 40
-        versionName = "0.0.36-fast5"
+        versionCode = 41
+        versionName = "0.0.36-fast6"
 
         externalNativeBuild {
             cmake {
