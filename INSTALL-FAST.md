@@ -5,8 +5,6 @@ It installs next to the official app, as "AirPlay Fast".
 
 ## 1. Build the APK
 
-Already built: `AirPlay-Fast.apk`, in the folder above this one. Skip to step 2 unless you change the code.
-
 1. Install Android Studio, open it once and let the setup wizard finish.
 2. Open **Settings > Languages & Frameworks > Android SDK**.
    - **SDK Platforms**: tick Android API 37.0.
@@ -95,6 +93,22 @@ The file contains your device names and local network addresses. Video links are
 If the server keeps being stopped in the background, open **Settings > Apps > AirPlay Fast > Battery** on the
 tablet and choose **Unrestricted** (called "Optimize battery usage" on older versions).
 
+## Mirror from a Mac over the USB cable
+
+For devices whose USB tethering uses RNDIS, which macOS has no driver for. Needs USB debugging, adb and
+Apple's command line tools. The Mac's own internet connection is not changed.
+
+1. In the app's settings, set **Discoverable over** to **USB only** and restart the server.
+2. Connect and unlock the tablet, then run this on the Mac and leave the window open:
+
+   ```bash
+   tools/usb-link/start.command
+   ```
+
+3. When it says the USB link is up, pick the tablet from **Screen Mirroring**.
+
+It asks for the Mac password because it adds a network interface. Ctrl-C or unplugging the cable removes it.
+
 ## Galaxy Tab A 10.1 (SM-T515)
 
 Start with everything on its default. If it stutters, set **Resolution** to Custom, 1728 by 1080, then
@@ -105,6 +119,8 @@ If the picture freezes and the app says this device's Wi-Fi has stopped passing 
 Wi-Fi off and on. The tablet still shows "connected" when this happens.
 
 ## What changed
+
+Version by version, with reasons: [CHANGELOG-FAST.md](CHANGELOG-FAST.md).
 
 Merged pull requests: 68, 75, 81, 103, 108, 120, 121, 123, 124, 125, and the persistent surface from 76.
 
